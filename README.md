@@ -6,6 +6,10 @@ Windows / macOS 桌面端 A 股盘中实时量能监控与分析工具，采用 
 
 ---
 
+## 给其他项目使用
+
+运行 `npm run test:sdk` 生成并验证独立的 [量能计算 SDK](sdk/README.md)。调用方可以直接使用 `dist/sdk`，无需启动桌面端。需要在线行情和 AI 工具时见 [IntradayMarketDesk 本机接入](https://github.com/SaithZhang/IntradayMarketDesk/blob/main/docs/local-api.md)。
+
 ## 界面预览
 
 ### 紧凑悬浮窗 HUD（标准模式 / 极简模式）

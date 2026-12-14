@@ -15,7 +15,9 @@
     "verify:replay": "node scripts/verify-replay.mjs",
     "package": "node scripts/package-app.mjs --win",
     "package:win": "node scripts/package-app.mjs --win",
-    "package:mac": "node scripts/package-app.mjs --mac"
+    "package:mac": "node scripts/package-app.mjs --mac",
+    "build:sdk": "node sdk/build.mjs && tsc -p sdk/tsconfig.json",
+    "test:sdk": "npm run build:sdk && node sdk/check.mjs"
   },
   "dependencies": {
     "echarts": "^6.1.0",
