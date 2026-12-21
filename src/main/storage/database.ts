@@ -57,7 +57,7 @@ export class AppDatabase {
         price REAL NOT NULL,
         cum_volume REAL NOT NULL,
         cum_turnover REAL NOT NULL,
-        bar_turnover REAL NOT NULL,
+        bar_turnover REAL,
         source TEXT NOT NULL,
         PRIMARY KEY (symbol, trade_date, minute_index)
       );
@@ -115,6 +115,43 @@ export class AppDatabase {
     }>;
     if (!alertColumns.some((col) => col.name === 'is_read')) {
       this.db.exec('ALTER TABLE alert_events ADD COLUMN is_read INTEGER NOT NULL DEFAULT 0;');
+    }
+
+    // 兼容旧版数据库平滑迁移：允许 intraday_bars.bar_turnover 为 NULL（跨缺口未知增量不补零、不伪造）
+    const barColumns = this.db.prepare('PRAGMA table_info(intraday_bars)').all() as Array<{
+      name: string;
+      notnull: number;
+    }>;
+    const barTurnoverCol = barColumns.find((col) => col.name === 'bar_turnover');
+    if (barTurnoverCol && barTurnoverCol.notnull === 1) {
+      this.runInTransaction(() => {
+        this.db.exec(`
+          CREATE TABLE intraday_bars_migrated (
+            symbol TEXT NOT NULL,
+            trade_date TEXT NOT NULL,
+            minute_index INTEGER NOT NULL,
+            minute_str TEXT NOT NULL,
+            price REAL NOT NULL,
+            cum_volume REAL NOT NULL,
+            cum_turnover REAL NOT NULL,
+            bar_turnover REAL,
+            source TEXT NOT NULL,
+            PRIMARY KEY (symbol, trade_date, minute_index)
+          );
+          INSERT INTO intraday_bars_migrated (
+            symbol, trade_date, minute_index, minute_str,
+            price, cum_volume, cum_turnover, bar_turnover, source
+          )
+          SELECT
+            symbol, trade_date, minute_index, minute_str,
+            price, cum_volume, cum_turnover, bar_turnover, source
+          FROM intraday_bars;
+          DROP TABLE intraday_bars;
+          ALTER TABLE intraday_bars_migrated RENAME TO intraday_bars;
+          CREATE INDEX IF NOT EXISTS idx_intraday_bars_trade_date
+            ON intraday_bars (trade_date);
+        `);
+      });
     }
   }
 
@@ -208,7 +245,7 @@ export class AppDatabase {
           b.price,
           b.cumVolume,
           b.cumTurnover,
-          b.barTurnover,
+          b.barTurnover ?? null,
           b.source
         );
       }
@@ -232,7 +269,7 @@ export class AppDatabase {
       price: number;
       cum_volume: number;
       cum_turnover: number;
-      bar_turnover: number;
+      bar_turnover: number | null;
       source: string;
     }>;
 
@@ -255,6 +292,35 @@ export class AppDatabase {
       .prepare('SELECT DISTINCT trade_date FROM intraday_bars ORDER BY trade_date DESC')
       .all() as Array<{ trade_date: string }>;
     return rows.map((r) => r.trade_date);
+  }
+
+  /** 查询本地已录制交易日及其沪深两市核心成分分钟条数摘要（降序） */
+  getRecordedDateSummaries(): Array<{
+    tradeDate: string;
+    shBarCount: number;
+    szBarCount: number;
+  }> {
+    const rows = this.db
+      .prepare(
+        `SELECT
+           trade_date,
+           SUM(CASE WHEN symbol = '000001.SH' THEN 1 ELSE 0 END) AS sh_bar_count,
+           SUM(CASE WHEN symbol = '399106.SZ' THEN 1 ELSE 0 END) AS sz_bar_count
+         FROM intraday_bars
+         GROUP BY trade_date
+         ORDER BY trade_date DESC`
+      )
+      .all() as Array<{
+      trade_date: string;
+      sh_bar_count: number;
+      sz_bar_count: number;
+    }>;
+
+    return rows.map((r) => ({
+      tradeDate: r.trade_date,
+      shBarCount: Number(r.sh_bar_count ?? 0),
+      szBarCount: Number(r.sz_bar_count ?? 0),
+    }));
   }
 
   /** 查询早于指定交易日的最近 limit 个已录制交易日（降序） */

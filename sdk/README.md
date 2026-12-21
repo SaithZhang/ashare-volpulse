@@ -3,6 +3,7 @@
 从 ashare-volpulse 仓库运行 `npm ci` 和 `npm run build:sdk`。在调用项目执行
 `npm install /path/to/ashare-volpulse/dist/sdk`，或直接导入该目录的 `index.mjs`。
 ESM 自带类型声明，运行时无第三方依赖，不启动 Electron，不读数据库，不发网络请求。
+TypeScript 项目需加载 `@types/node`，因为 v0.2.2 的共享声明使用了 `NodeJS.Platform`。如果调用方显式指定了 `compilerOptions.types`，请加入 `"node"`。
 
 ```js
 import { evaluateEnergy, upstreamMinuteLabelToIndex } from '@ashare/volpulse-core';

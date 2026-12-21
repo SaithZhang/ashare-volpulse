@@ -1,3 +1,4 @@
+import type { ReplaySpeedMultiplier } from './constants';
 import type {
   AlertDirection,
   AlertDispatchPayload,
@@ -11,8 +12,16 @@ import type {
   MonitorConfig,
   OpenDetailOptions,
   ProviderHealthStatus,
+  ReplayApplyParamsResult,
+  ReplayAvailableDateInfo,
+  ReplayMonitorParams,
+  ReplaySessionState,
   SecretStatus,
   TickerSearchResult,
+  UiZoomToastPayload,
+  UninstallCleanupPreview,
+  UninstallCleanupResult,
+  UpdateState,
   WatchlistAddInput,
   WatchlistItemRow,
   WatchlistUpdateInput,
@@ -21,6 +30,8 @@ import type {
 /** 主进程与渲染进程共享 IPC 通道定义 */
 export const IPC_CHANNELS = {
   APP_GET_BOOTSTRAP_STATE: 'app:get-bootstrap-state',
+  APP_GET_UNINSTALL_CLEANUP_PREVIEW: 'app:get-uninstall-cleanup-preview',
+  APP_EXECUTE_UNINSTALL_CLEANUP: 'app:execute-uninstall-cleanup',
   SECRET_GET_STATUS: 'secret:get-status',
   SECRET_SAVE_KEY: 'secret:save-key',
   SECRET_CLEAR_KEY: 'secret:clear-key',
@@ -54,12 +65,42 @@ export const IPC_CHANNELS = {
   SHELL_SET_BOSS_KEY: 'shell:set-boss-key',
   SHELL_SET_AUTO_LAUNCH: 'shell:set-auto-launch',
   SHELL_SET_HUD_MODE: 'shell:set-hud-mode',
+  SHELL_SET_UI_ZOOM_FACTOR: 'shell:set-ui-zoom-factor',
+  SHELL_UI_ZOOM_TOAST: 'shell:ui-zoom-toast',
   SHELL_SET_DETAIL_MODAL_OPEN: 'shell:set-detail-modal-open',
+  SHELL_RETRY_TRAY: 'shell:retry-tray',
+  SHELL_QUIT_APP: 'shell:quit-app',
+  REPLAY_GET_DATES: 'replay:get-dates',
+  REPLAY_GET_STATE: 'replay:get-state',
+  REPLAY_LOAD_DATE: 'replay:load-date',
+  REPLAY_PLAY: 'replay:play',
+  REPLAY_PAUSE: 'replay:pause',
+  REPLAY_RESTART: 'replay:restart',
+  REPLAY_SEEK: 'replay:seek',
+  REPLAY_STEP: 'replay:step',
+  REPLAY_SET_SPEED: 'replay:set-speed',
+  REPLAY_UPDATE_PARAMS: 'replay:update-params',
+  REPLAY_RESET_PARAMS: 'replay:reset-params',
+  REPLAY_APPLY_PARAMS_TO_LIVE: 'replay:apply-params-to-live',
+  REPLAY_STATE_UPDATED: 'replay:state-updated',
+  UPDATE_GET_STATE: 'update:get-state',
+  UPDATE_CHECK_NOW: 'update:check-now',
+  UPDATE_SET_AUTO_CHECK: 'update:set-auto-check',
+  UPDATE_START_DOWNLOAD: 'update:start-download',
+  UPDATE_PAUSE_DOWNLOAD: 'update:pause-download',
+  UPDATE_CANCEL_DOWNLOAD: 'update:cancel-download',
+  UPDATE_APPLY_INSTALL: 'update:apply-install',
+  UPDATE_OPEN_DOWNLOAD_FOLDER: 'update:open-download-folder',
+  UPDATE_OPEN_EXTERNAL_URL: 'update:open-external-url',
+  UPDATE_DISMISS_LAST_ERROR: 'update:dismiss-last-error',
+  UPDATE_STATE_UPDATED: 'update:state-updated',
 } as const;
 
 /** 通过 contextBridge 暴露给渲染进程的严格类型化 API */
 export interface PreloadApi {
   getBootstrapState(): Promise<BootstrapState>;
+  getUninstallCleanupPreview(): Promise<UninstallCleanupPreview>;
+  executeUninstallCleanup(): Promise<UninstallCleanupResult>;
   getSecretStatus(): Promise<SecretStatus>;
   saveSecretApiKey(apiKey: string): Promise<SecretStatus>;
   clearSecretApiKey(): Promise<SecretStatus>;
@@ -85,13 +126,41 @@ export interface PreloadApi {
   setBossKey(accelerator: string): Promise<BossKeyStatus>;
   setAutoLaunch(enabled: boolean): Promise<DesktopShellState>;
   setHudMode(mode: HudMode): Promise<DesktopShellState>;
+  setUiZoomFactor(zoomFactor: number): Promise<DesktopShellState>;
   setDetailModalOpen(open: boolean): Promise<void>;
+  retryTray(): Promise<DesktopShellState>;
+  quitApp(): Promise<void>;
   getRecentAlerts(tradeDate?: string, limit?: number): Promise<AlertEventRow[]>;
   markAlertRead(id: number): Promise<boolean>;
   markAllAlertsRead(tradeDate?: string): Promise<number>;
   simulateAlert(direction: AlertDirection, symbol?: string): Promise<AlertDispatchPayload>;
+  getReplayAvailableDates(): Promise<ReplayAvailableDateInfo[]>;
+  getReplayState(): Promise<ReplaySessionState>;
+  loadReplayDate(tradeDate?: string | null): Promise<ReplaySessionState>;
+  playReplay(): Promise<ReplaySessionState>;
+  pauseReplay(): Promise<ReplaySessionState>;
+  restartReplay(): Promise<ReplaySessionState>;
+  seekReplay(stepIndex: number): Promise<ReplaySessionState>;
+  stepReplay(delta: number): Promise<ReplaySessionState>;
+  setReplaySpeed(speed: ReplaySpeedMultiplier): Promise<ReplaySessionState>;
+  updateReplayParams(patch: Partial<ReplayMonitorParams>): Promise<ReplaySessionState>;
+  resetReplayParams(): Promise<ReplaySessionState>;
+  applyReplayParamsToLive(): Promise<ReplayApplyParamsResult>;
+  getUpdateState(): Promise<UpdateState>;
+  checkForUpdates(): Promise<UpdateState>;
+  setAutoCheckUpdate(enabled: boolean): Promise<UpdateState>;
+  startUpdateDownload(): Promise<UpdateState>;
+  pauseUpdateDownload(): Promise<UpdateState>;
+  cancelUpdateDownload(): Promise<UpdateState>;
+  applyUpdateInstall(): Promise<UpdateState>;
+  openUpdateDownloadFolder(): Promise<boolean>;
+  openExternalUrl(url: string): Promise<boolean>;
+  dismissLastUpdateError(): Promise<UpdateState>;
   onMarketStateUpdated(listener: (state: MarketDashboardState) => void): () => void;
   onAlertTriggered(listener: (event: AlertDispatchPayload) => void): () => void;
   onShellStateUpdated(listener: (state: DesktopShellState) => void): () => void;
+  onUiZoomToast(listener: (payload: UiZoomToastPayload) => void): () => void;
   onMonitorConfigUpdated(listener: (config: MonitorConfig) => void): () => void;
+  onReplayStateUpdated(listener: (state: ReplaySessionState) => void): () => void;
+  onUpdateStateUpdated(listener: (state: UpdateState) => void): () => void;
 }

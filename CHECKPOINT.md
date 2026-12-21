@@ -47,3 +47,13 @@ IntradayMarketDesk 的 `/api/eastmoney` 依次尝试三个主机均失败并返�
 分支 `local/macos-deploy`。为其他本地和 AI 项目复用 [量能引擎](sdk/README.md)，沿用 Vite 和 TypeScript 从 `src/core/index.ts` 输出独立 ESM、类型声明和 MIT 许可。原公式、桌面安装包与 SQLite 均未修改。运行 `npm run test:sdk` 可重建 `dist/sdk`。
 
 类型检查和 130 项测试通过。独立目录离线安装后，TypeScript 严格编译、Node 调用、午休折叠和缺失保护验证通过。IntradayMarketDesk 使用同一构建产物，12 月 14 日和 11 日各 240 个两市累计成交额与本机记录的差额均在 0.01 元以内。此次是盘后核对，分钟更新时效尚未盘中验证。下次改动核心时先重建 SDK，再核对使用方固定的版本。
+
+## 2026-12-21 macOS 升级到 v0.2.2
+
+在 `local/macos-deploy` 合并上游 `v0.2.2`（`454497cf1c7ab13f8c731f035d192868f71420b7`），将本机应用从 v0.1.3 升级到 v0.2.2。`src/` 与官方标签一致，未加入截图中的板块资金标记。保留本地 SDK，编译时加载仓库已有的 Node 类型以兼容新版共享声明。没有改动 IntradayMarketDesk 固定的 SDK。
+
+- 类型检查、39 个文件的 231 项测试、生产构建、SDK 构建与严格 TypeScript 调用通过。只读回放 12 月 18 日共 241 帧，无降级，两市成交额与独立告警计算均核对通过。
+- 沿用前述 arm64 构建与本机签名流程，打包时直接读取 `package.json` 的版本，省略旧的版本覆盖参数。已从 `/Applications/A股能量看板.app` 启动，确认版本、签名和悬浮窗。
+- SQLite 迁移后完整性检查通过。自选及监控配置、此前 21 个交易日的分钟记录逐项校验一致。重启前后 13 个监控标的在 13:58 至 14:01 分钟记录连续，已确认腾讯源写入新分钟。未测试 Windows 和真实告警发声。
+
+如后续需同步到 IntradayMarketDesk，先核对其固定版本与新版可空分钟增量的兼容性。

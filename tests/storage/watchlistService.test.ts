@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { AppDatabase } from '../../src/main/storage/database';
-import { WatchlistService } from '../../src/main/storage/watchlistService';
+import {
+  WatchlistService,
+  parseWatchlistAlertOverride,
+} from '../../src/main/storage/watchlistService';
 
 const openDbs: AppDatabase[] = [];
 
@@ -94,5 +97,54 @@ describe('WatchlistService', () => {
     for (const idx of ['000016.SH', '000300.SH', '000852.SH', '000688.SH']) {
       expect(() => service.add({ symbol: idx, name: '扩展指数' })).toThrow(/指数展示配置/);
     }
+  });
+
+  it('supports adding SH/SZ exchange ETFs and LOFs such as 588170.SH and 159915.SZ', () => {
+    const db = createMemoryDb();
+    const service = new WatchlistService(db);
+
+    service.add({ symbol: '588170.SH', name: '科创半导体ETF华夏' });
+    const rows = service.add({ symbol: '159915.sz', name: '创业板ETF易方达' });
+    expect(rows.map((r) => [r.symbol, r.name])).toEqual([
+      ['588170.SH', '科创半导体ETF华夏'],
+      ['159915.SZ', '创业板ETF易方达'],
+    ]);
+  });
+
+  it('sanitizes dirty, null, out-of-range, and unexposed fields in parseWatchlistAlertOverride', () => {
+    const dirtyJson = JSON.stringify({
+      enabled: true, // 不允许覆盖 item.alertEnabled
+      coldStartMinutes: 0, // 未开放字段，必须丢弃防止绕过冷启动保护
+      slopeWindow: 7, // 非法窗口（仅支持 3/5/10），必须忽略
+      surgeSlopeThreshold: null, // null 绝不能传入引擎（防止 slope >= null 误报）
+      surgeMultipleThreshold: 999, // 越界值钳制至 20
+      shrinkSlopeThreshold: 'bad-type', // 非法类型忽略
+      shrinkMultipleThreshold: 0.01, // 越界值钳制至 0.05
+      matchMode: 'INVALID', // 非法枚举忽略
+      cooldownMinutes: -5, // 越界值钳制至 1
+    });
+
+    const parsed = parseWatchlistAlertOverride({
+      alertEnabled: false,
+      customThresholdsJson: dirtyJson,
+    });
+
+    expect(parsed).toEqual({
+      enabled: false,
+      surgeMultipleThreshold: 20,
+      shrinkMultipleThreshold: 0.05,
+      cooldownMinutes: 1,
+    });
+    expect('surgeSlopeThreshold' in parsed).toBe(false);
+    expect('coldStartMinutes' in parsed).toBe(false);
+    expect('slopeWindow' in parsed).toBe(false);
+
+    // 畸形 JSON 或数组 JSON 安全回退仅保留单股开关
+    expect(
+      parseWatchlistAlertOverride({ alertEnabled: true, customThresholdsJson: '{broken' })
+    ).toEqual({ enabled: true });
+    expect(
+      parseWatchlistAlertOverride({ alertEnabled: true, customThresholdsJson: '[1,2,3]' })
+    ).toEqual({ enabled: true });
   });
 });

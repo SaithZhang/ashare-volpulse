@@ -8,6 +8,7 @@ import type {
   DetailTab,
   MarketDashboardState,
   MonitorConfig,
+  UpdateState,
   WatchlistItemRow,
 } from '../../../shared/types';
 import {
@@ -23,9 +24,17 @@ import {
   resolveSymbolPrice,
   resolveSymbolTurnover,
 } from '../utils/format';
+import { ZoomToast } from '../components/ZoomToast';
 import { AlertsPanel, type AlertHistoryScope } from './AlertsPanel';
 import { EnergyDualChart } from './EnergyDualChart';
+import {
+  ReplayConsolePanel,
+  shouldShowPostCloseReplayGuide,
+  type ReplayLaunchRequest,
+} from './ReplayConsolePanel';
 import { SettingsPanel } from './SettingsPanel';
+import { UpdateBanner } from './UpdateBanner';
+import { UpdateChangelogModal } from './UpdateChangelogModal';
 import { WatchlistPanel } from './WatchlistPanel';
 
 const MANAGED_INDEX_SET = new Set<string>(ALL_INDEX_SYMBOLS);
@@ -36,12 +45,20 @@ export function DetailView() {
   const [monitorConfig, setMonitorConfig] = useState<MonitorConfig | null>(null);
   const [watchlistRows, setWatchlistRows] = useState<WatchlistItemRow[]>([]);
   const [alerts, setAlerts] = useState<AlertEventRow[]>([]);
+  const [alertsLoadedScopeKey, setAlertsLoadedScopeKey] = useState<string | null>(null);
   const [alertScope, setAlertScope] = useState<AlertHistoryScope>('today');
   const [activeTab, setActiveTab] = useState<DetailTab>('chart');
   const [selectedSymbol, setSelectedSymbol] = useState<string>(MARKET_TOTAL_SYMBOL);
+  const [replayLaunchRequest, setReplayLaunchRequest] = useState<ReplayLaunchRequest | null>(null);
+  const [pendingCleanupPromptSeq, setPendingCleanupPromptSeq] = useState<number>(0);
   const [bossKeyInput, setBossKeyInput] = useState<string>('Alt+Shift+A');
   const [bossKeyFeedback, setBossKeyFeedback] = useState<BossKeyStatus | null>(null);
+  const [updateState, setUpdateState] = useState<UpdateState | null>(null);
+  const [changelogModalOpen, setChangelogModalOpen] = useState<boolean>(false);
+  const [childModalOpen, setChildModalOpen] = useState<boolean>(false);
   const lastFocusSeqRef = useRef<number>(-1);
+  const lastCleanupPromptSeqRef = useRef<number>(0);
+  const launchSeqRef = useRef<number>(0);
   const lastSavedBossKeyRef = useRef<string | null>(null);
   const modalOpenRef = useRef<boolean>(false);
   const alertScopeRef = useRef<AlertHistoryScope>('today');
@@ -55,9 +72,13 @@ export function DetailView() {
   const loadAlerts = useCallback((scope?: AlertHistoryScope, tradeDate?: string) => {
     const resolvedScope = scope ?? alertScopeRef.current;
     const resolvedDate = resolvedScope === 'today' ? (tradeDate ?? activeTradeDateRef.current) : undefined;
+    const scopeKey = resolvedScope === 'all' ? '__ALL__' : (resolvedDate ?? '__TODAY_UNKNOWN__');
     void window.api
       .getRecentAlerts(resolvedDate, 150)
-      .then(setAlerts)
+      .then((rows) => {
+        setAlerts(rows);
+        setAlertsLoadedScopeKey(scopeKey);
+      })
       .catch(() => {});
   }, []);
 
@@ -69,15 +90,20 @@ export function DetailView() {
   }, []);
 
   const handleModalOpenChange = useCallback((open: boolean) => {
-    modalOpenRef.current = open;
-    void window.api.setDetailModalOpen(open).catch(() => {});
+    setChildModalOpen(open);
   }, []);
 
   useEffect(() => {
-    if (activeTab !== 'watchlist' && modalOpenRef.current) {
-      handleModalOpenChange(false);
+    if (activeTab !== 'watchlist' && activeTab !== 'settings' && childModalOpen) {
+      setChildModalOpen(false);
     }
-  }, [activeTab, handleModalOpenChange]);
+  }, [activeTab, childModalOpen]);
+
+  useEffect(() => {
+    const effectiveOpen = childModalOpen || changelogModalOpen;
+    modalOpenRef.current = effectiveOpen;
+    void window.api.setDetailModalOpen(effectiveOpen).catch(() => {});
+  }, [childModalOpen, changelogModalOpen]);
 
   useEffect(() => {
     loadAlerts(alertScope, activeTradeDate);
@@ -92,6 +118,12 @@ export function DetailView() {
         lastFocusSeqRef.current = next.detailFocusSeq;
         setActiveTab(next.activeDetailTab);
         setSelectedSymbol(next.activeDetailSymbol);
+      }
+
+      if (next.cleanupPromptSeq > lastCleanupPromptSeqRef.current) {
+        lastCleanupPromptSeqRef.current = next.cleanupPromptSeq;
+        setActiveTab('settings');
+        setPendingCleanupPromptSeq(next.cleanupPromptSeq);
       }
 
       if (isInitial || next.settings.bossKey !== lastSavedBossKeyRef.current) {
@@ -114,6 +146,10 @@ export function DetailView() {
         if (initial) setMarket(initial);
       })
       .catch(() => {});
+    void window.api
+      .getUpdateState()
+      .then(setUpdateState)
+      .catch(() => {});
     loadWatchlist();
 
     const unsubMarket = window.api.onMarketStateUpdated((next) => {
@@ -131,6 +167,12 @@ export function DetailView() {
     });
     const unsubShell = window.api.onShellStateUpdated((next) => applyShellState(next, false));
     const unsubMonitor = window.api.onMonitorConfigUpdated(setMonitorConfig);
+    const unsubUpdate = window.api.onUpdateStateUpdated((next) => {
+      setUpdateState(next);
+      if (!next.hasUpdate || !next.release) {
+        setChangelogModalOpen(false);
+      }
+    });
     const unsubAlert = window.api.onAlertTriggered((payload) => {
       const scope = alertScopeRef.current;
       const tradeDate = activeTradeDateRef.current;
@@ -151,6 +193,7 @@ export function DetailView() {
       unsubMarket();
       unsubShell();
       unsubMonitor();
+      unsubUpdate();
       unsubAlert();
       window.removeEventListener('keydown', onKeyDown);
       if (modalOpenRef.current) {
@@ -225,6 +268,60 @@ export function DetailView() {
     setActiveTab('chart');
   };
 
+  const handleJumpToReplayConsole = () => {
+    launchSeqRef.current += 1;
+    setReplayLaunchRequest({
+      symbol: selectedSymbol,
+      tradeDate: market?.status.tradeDate ?? null,
+      seq: launchSeqRef.current,
+    });
+    setActiveTab('replay');
+  };
+
+  const handleLaunchRequestConsumed = useCallback((seq: number) => {
+    setReplayLaunchRequest((prev) => (prev && prev.seq === seq ? null : prev));
+  }, []);
+
+  const handleCleanupPromptConsumed = useCallback((seq: number) => {
+    setPendingCleanupPromptSeq((prev) => (prev === seq ? 0 : prev));
+  }, []);
+
+  const handleCheckUpdates = useCallback(() => {
+    void window.api.checkForUpdates().then(setUpdateState).catch(() => {});
+  }, []);
+
+  const handleToggleAutoCheckUpdate = useCallback((enabled: boolean) => {
+    void window.api.setAutoCheckUpdate(enabled).then(setUpdateState).catch(() => {});
+  }, []);
+
+  const handleStartUpdateDownload = useCallback(() => {
+    void window.api.startUpdateDownload().then(setUpdateState).catch(() => {});
+  }, []);
+
+  const handlePauseUpdateDownload = useCallback(() => {
+    void window.api.pauseUpdateDownload().then(setUpdateState).catch(() => {});
+  }, []);
+
+  const handleCancelUpdateDownload = useCallback(() => {
+    void window.api.cancelUpdateDownload().then(setUpdateState).catch(() => {});
+  }, []);
+
+  const handleApplyUpdateInstall = useCallback(() => {
+    void window.api.applyUpdateInstall().then(setUpdateState).catch(() => {});
+  }, []);
+
+  const handleOpenUpdateDownloadFolder = useCallback(() => {
+    void window.api.openUpdateDownloadFolder().catch(() => {});
+  }, []);
+
+  const handleOpenExternalUrl = useCallback((url: string) => {
+    void window.api.openExternalUrl(url).catch(() => {});
+  }, []);
+
+  const handleDismissLastUpdateError = useCallback(() => {
+    void window.api.dismissLastUpdateError().then(setUpdateState).catch(() => {});
+  }, []);
+
   const handleMarkAlertRead = useCallback(
     (id: number) => {
       setAlerts((prev) =>
@@ -297,6 +394,18 @@ export function DetailView() {
       : selectedSnapshot?.degradedReason ?? null;
 
   const volBadge = formatVolumeState(metrics?.volumeState);
+  const todayAlertsCount = activeTradeDate
+    ? alerts.filter((item) => item.tradeDate === activeTradeDate).length
+    : 0;
+  const alertsReady =
+    alertsLoadedScopeKey === '__ALL__' ||
+    (Boolean(activeTradeDate) && alertsLoadedScopeKey === activeTradeDate);
+  const showPostCloseGuide = shouldShowPostCloseReplayGuide({
+    market,
+    isCliReplay: Boolean(replay),
+    todayAlertsCount,
+    alertsReady,
+  });
 
   return (
     <div className="detail-viewport">
@@ -325,6 +434,13 @@ export function DetailView() {
               onClick={() => setActiveTab('chart')}
             >
               分时能量
+            </button>
+            <button
+              type="button"
+              className={`tab-btn ${activeTab === 'replay' ? 'active' : ''}`}
+              onClick={() => setActiveTab('replay')}
+            >
+              复盘回放
             </button>
             <button
               type="button"
@@ -372,6 +488,18 @@ export function DetailView() {
         <main className="detail-body">
           {activeTab === 'chart' && (
             <>
+              <UpdateBanner
+                updateState={updateState}
+                onOpenChangelog={() => setChangelogModalOpen(true)}
+                onStartDownload={handleStartUpdateDownload}
+                onPauseDownload={handlePauseUpdateDownload}
+                onCancelDownload={handleCancelUpdateDownload}
+                onApplyInstall={handleApplyUpdateInstall}
+                onOpenDownloadFolder={handleOpenUpdateDownloadFolder}
+                onOpenReleasePage={handleOpenExternalUrl}
+                onDismissLastError={handleDismissLastUpdateError}
+              />
+
               {/* 标的切换胶囊：沪深两市 + 四大指数 + 全部自选股 */}
               <div className="symbol-pills">
                 <button
@@ -414,7 +542,7 @@ export function DetailView() {
                     )}
                     {currentPrice !== null && (
                       <span style={{ fontSize: '13px', fontWeight: 600 }}>
-                        {formatPrice(currentPrice)}{' '}
+                        {formatPrice(currentPrice, selectedSymbol)}{' '}
                         <span className={getSignedToneClass(currentChangePct)}>
                           {formatSignedPct(currentChangePct, 2)}
                         </span>
@@ -483,6 +611,22 @@ export function DetailView() {
                 </div>
               </section>
 
+              {/* 盘后/休市无实盘告警时的独立复盘回放引导 */}
+              {showPostCloseGuide && (
+                <div className="replay-guide-banner">
+                  <span>
+                    当前为盘后/休市复盘视图，当日暂未录制到实盘急缩放告警。可前往独立回放控制台，按配置推演全天放缩三角并自由回放：
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-accent"
+                    onClick={handleJumpToReplayConsole}
+                  >
+                    前往复盘回放 →
+                  </button>
+                </div>
+              )}
+
               {/* ECharts 上下联动双图 */}
               <section className="panel-card chart-panel-card">
                 <EnergyDualChart
@@ -490,6 +634,7 @@ export function DetailView() {
                   symbol={selectedSymbol}
                   alerts={alerts}
                   slopeWindow={metrics?.slopeWindow ?? monitorConfig?.slopeWindow ?? 5}
+                  uiZoomFactor={shell?.settings.uiZoomFactor}
                 />
                 <div className="chart-meta-bar">
                   <span>
@@ -507,6 +652,16 @@ export function DetailView() {
                 </div>
               </section>
             </>
+          )}
+
+          {activeTab === 'replay' && (
+            <ReplayConsolePanel
+              monitorConfig={monitorConfig}
+              uiZoomFactor={shell?.settings.uiZoomFactor}
+              launchRequest={replayLaunchRequest}
+              onLaunchRequestConsumed={handleLaunchRequestConsumed}
+              onMonitorConfigApplied={(next) => setMonitorConfig(next)}
+            />
           )}
 
           {activeTab === 'watchlist' && (
@@ -541,16 +696,44 @@ export function DetailView() {
             <SettingsPanel
               shell={shell}
               monitorConfig={monitorConfig}
+              updateState={updateState}
               bossKeyInput={bossKeyInput}
               bossKeyFeedback={bossKeyFeedback}
+              cleanupPromptSeq={pendingCleanupPromptSeq}
+              onCleanupPromptConsumed={handleCleanupPromptConsumed}
               onBossKeyInputChange={setBossKeyInput}
               onSaveBossKey={handleSaveBossKey}
               onKeepCurrentBossKey={handleKeepCurrentBossKey}
               onMonitorConfigUpdated={(next) => setMonitorConfig(next)}
+              onModalOpenChange={handleModalOpenChange}
+              onOpenUpdateChangelog={() => setChangelogModalOpen(true)}
+              onCheckUpdates={handleCheckUpdates}
+              onToggleAutoCheckUpdate={handleToggleAutoCheckUpdate}
+              onStartUpdateDownload={handleStartUpdateDownload}
+              onPauseUpdateDownload={handlePauseUpdateDownload}
+              onCancelUpdateDownload={handleCancelUpdateDownload}
+              onApplyUpdateInstall={handleApplyUpdateInstall}
+              onOpenUpdateDownloadFolder={handleOpenUpdateDownloadFolder}
+              onOpenExternalUrl={handleOpenExternalUrl}
+              onDismissLastUpdateError={handleDismissLastUpdateError}
             />
           )}
         </main>
       </div>
+
+      {changelogModalOpen && updateState?.release && (
+        <UpdateChangelogModal
+          updateState={updateState}
+          onClose={() => setChangelogModalOpen(false)}
+          onStartDownload={handleStartUpdateDownload}
+          onPauseDownload={handlePauseUpdateDownload}
+          onCancelDownload={handleCancelUpdateDownload}
+          onApplyInstall={handleApplyUpdateInstall}
+          onOpenDownloadFolder={handleOpenUpdateDownloadFolder}
+          onOpenExternalUrl={handleOpenExternalUrl}
+        />
+      )}
+      <ZoomToast />
     </div>
   );
 }

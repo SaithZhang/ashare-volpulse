@@ -1,4 +1,9 @@
-import type { CoreIndexSymbol, IndexScopeBadge, OptionalIndexSymbol } from './constants';
+import type {
+  CoreIndexSymbol,
+  IndexScopeBadge,
+  OptionalIndexSymbol,
+  ReplaySpeedMultiplier,
+} from './constants';
 
 /**
  * 前后端共享数据类型与 SQLite 持久化行契约
@@ -66,7 +71,7 @@ export interface TickerSearchResult {
   ticker: string;
   name: string;
   exchange: 'SH' | 'SZ';
-  assetType: 'STOCK' | 'INDEX';
+  assetType: 'STOCK' | 'INDEX' | 'FUND';
   source: ProviderId;
 }
 
@@ -213,7 +218,8 @@ export interface IntradayBarRow {
   price: number;
   cumVolume: number;
   cumTurnover: number;
-  barTurnover: number;
+  /** 单分钟净增量成交额；跨缺口或首分钟缺失竞价锚点无法确定时为 null，绝不补零或伪造 */
+  barTurnover: number | null;
   source: string;
 }
 
@@ -271,22 +277,43 @@ export interface WindowPosition {
   y: number;
 }
 
+/** 窗口宽高尺寸（像素） */
+export interface WindowSize {
+  width: number;
+  height: number;
+}
+
 /** 详情浮层页签 */
-export type DetailTab = 'chart' | 'watchlist' | 'alerts' | 'settings';
+export type DetailTab = 'chart' | 'replay' | 'watchlist' | 'alerts' | 'settings';
 
 /** 打开详情浮层的可选参数 */
 export interface OpenDetailOptions {
   symbol?: string;
   tab?: DetailTab;
+  /** 是否在打开设置页后立即弹出全量卸载清理二次确认框 */
+  openCleanupConfirm?: boolean;
 }
 
 /** 悬浮窗展示模式 */
 export type HudMode = 'standard' | 'minimal';
 
+/** 窗口内快捷键触发的界面缩放动作 */
+export type UiZoomShortcutAction = 'in' | 'out' | 'reset';
+
+/** 快捷键缩放后向当前聚焦窗口推送的轻提示载荷 */
+export interface UiZoomToastPayload {
+  zoomFactor: number;
+  action: UiZoomShortcutAction;
+}
+
 /** 持久化在 app_settings 中的桌面外壳设置 */
 export interface DesktopShellSettings {
   hudPosition: WindowPosition | null;
+  /** 标准模式下用户自定义的 HUD 宽高（像素）；极简模式不读取也不覆盖该值 */
+  hudSize: WindowSize | null;
   hudOpacity: number;
+  /** 全局界面缩放因子（0.85–1.50，步进 0.05，默认 1.0） */
+  uiZoomFactor: number;
   alwaysOnTop: boolean;
   muted: boolean;
   bossKey: string;
@@ -301,16 +328,33 @@ export interface BossKeyStatus {
   conflictMessage: string | null;
 }
 
+/** 系统托盘健康状态 */
+export type TrayHealthState = 'ready' | 'retrying' | 'unverified' | 'failed';
+
+/** 系统托盘运行状态（用于无托盘兜底提示与手动重建） */
+export interface TrayStatus {
+  state: TrayHealthState;
+  /** 托盘是否已确认可用（ready 为 true；retrying / unverified / failed 为 false） */
+  available: boolean;
+  /** 已尝试创建/重建次数 */
+  attempts: number;
+  /** 不可用或未检测到时的可读说明（ready 时为 null） */
+  message: string | null;
+}
+
 /** 桌面外壳运行态（同步给 HUD 与详情浮层） */
 export interface DesktopShellState {
   settings: DesktopShellSettings;
   bossKeyStatus: BossKeyStatus;
+  trayStatus: TrayStatus;
   hudVisible: boolean;
   detailVisible: boolean;
   activeDetailSymbol: string;
   activeDetailTab: DetailTab;
   /** 每次主进程主动打开/导航详情浮层时递增，避免普通设置同步覆盖用户当前页签 */
   detailFocusSeq: number;
+  /** 每次托盘右键触发「卸载清理…」时递增，驱动设置页弹出二次确认弹窗 */
+  cleanupPromptSeq: number;
   isDev: boolean;
 }
 
@@ -402,4 +446,164 @@ export interface BootstrapState {
   dbReady: boolean;
   retention: DatabaseRetentionStats;
   secretStatus: SecretStatus;
+}
+
+/** 本地已录制可回放交易日摘要 */
+export interface ReplayAvailableDateInfo {
+  tradeDate: string;
+  prevTradeDate: string | null;
+  hasPrevBaseline: boolean;
+  shBarCount: number;
+  szBarCount: number;
+}
+
+/** 独立回放控制台可调临时参数（默认继承当前实盘 MonitorConfig） */
+export type ReplayMonitorParams = Pick<
+  MonitorConfig,
+  | 'expandThresholdPct'
+  | 'shrinkThresholdPct'
+  | 'slopeWindow'
+  | 'alertsEnabled'
+  | 'surgeSlopeThreshold'
+  | 'surgeMultipleThreshold'
+  | 'shrinkSlopeThreshold'
+  | 'shrinkMultipleThreshold'
+  | 'matchMode'
+  | 'cooldownMinutes'
+>;
+
+export type ReplayTriggerReason = 'init' | 'load' | 'play' | 'seek' | 'step' | 'recompute';
+
+/** 独立复盘回放控制台会话态（与实盘运行态完全隔离） */
+export interface ReplaySessionState {
+  availableDates: ReplayAvailableDateInfo[];
+  tradeDate: string | null;
+  prevTradeDate: string | null;
+  stepIndex: number;
+  totalSteps: number;
+  currentTimeLabel: string;
+  playing: boolean;
+  speed: ReplaySpeedMultiplier;
+  stepIntervalMs: number;
+  finished: boolean;
+  triggerReason: ReplayTriggerReason;
+  params: ReplayMonitorParams;
+  isCustomParams: boolean;
+  marketState: MarketDashboardState | null;
+  /** 截至当前 stepIndex 的已触发回放告警（按时间倒序） */
+  alerts: AlertDispatchPayload[];
+  /** 仅动态播放单步推进新触发的告警（load/seek/step/recompute 时为空，防误发声） */
+  newlyTriggeredAlerts: AlertDispatchPayload[];
+  /** 当前交易日全天（0..240）累计触发回放告警总数 */
+  totalDayAlertCount: number;
+  /** 各标的截至当前 stepIndex 的已触发告警数映射 */
+  alertCountBySymbol: Record<string, number>;
+  error: string | null;
+}
+
+/** 将回放临时参数应用为实盘配置后的聚合返回 */
+export interface ReplayApplyParamsResult {
+  replayState: ReplaySessionState;
+  monitorConfig: MonitorConfig;
+}
+
+export type UninstallCleanupCategory =
+  | 'shortcut'
+  | 'registry'
+  | 'autoLaunch'
+  | 'database'
+  | 'userData';
+
+/** 单条待清理目标摘要（用于二次确认弹窗展示） */
+export interface UninstallCleanupItem {
+  category: UninstallCleanupCategory;
+  label: string;
+  target: string;
+  exists: boolean;
+}
+
+/** 全量卸载清理实时预检清单 */
+export interface UninstallCleanupPreview {
+  platform: NodeJS.Platform;
+  isDev: boolean;
+  userDataDir: string;
+  items: UninstallCleanupItem[];
+  protectedNotes: string[];
+}
+
+/** 全量卸载清理执行结果 */
+export interface UninstallCleanupResult {
+  ok: boolean;
+  willQuit: boolean;
+  /** 是否已进入不可逆关库阶段（若为 true 且失败，界面仅允许重试或退出，不回到受损界面） */
+  irreversible: boolean;
+  removedTargets: string[];
+  scheduledDeferredUserDataCleanup: boolean;
+  errors: string[];
+}
+
+export type UpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'available'
+  | 'downloading'
+  | 'paused'
+  | 'verifying'
+  | 'ready'
+  | 'extracting'
+  | 'installing'
+  | 'error';
+
+export type UpdatePlatformStrategy = 'win-auto-replace' | 'mac-dmg-open' | 'unsupported';
+
+/** 匹配到的当前平台/架构安装包信息 */
+export interface UpdateAssetInfo {
+  name: string;
+  downloadUrl: string;
+  size: number;
+  sha256: string | null;
+  sha256SumsUrl: string | null;
+}
+
+/** GitHub Release 新版本元信息 */
+export interface ReleaseUpdateInfo {
+  version: string;
+  tagName: string;
+  name: string;
+  body: string;
+  publishedAt: string | null;
+  htmlUrl: string;
+  asset: UpdateAssetInfo | null;
+}
+
+/** 断点续传下载进度 */
+export interface UpdateDownloadProgress {
+  receivedBytes: number;
+  totalBytes: number | null;
+  percent: number | null;
+  bytesPerSecond: number;
+  resumedFromBytes: number;
+}
+
+/** 应用更新全局运行态（主进程同步给渲染进程） */
+export interface UpdateState {
+  currentVersion: string;
+  platform: NodeJS.Platform;
+  arch: string;
+  isDev: boolean;
+  strategy: UpdatePlatformStrategy;
+  autoCheckOnStartup: boolean;
+  phase: UpdatePhase;
+  hasUpdate: boolean;
+  release: ReleaseUpdateInfo | null;
+  progress: UpdateDownloadProgress | null;
+  downloadedFilePath: string | null;
+  lastCheckedAt: number | null;
+  error: string | null;
+  canInstall: boolean;
+  installBlockedReason: string | null;
+  macInstallGuidance: string | null;
+  /** 上一次 Windows 退出替换若失败并回滚，下次启动读取展示 */
+  lastApplyFailureMessage: string | null;
 }

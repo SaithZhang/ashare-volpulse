@@ -1,13 +1,19 @@
 import {
   DEFAULT_HUD_OPACITY,
+  DEFAULT_UI_ZOOM_FACTOR,
   HUD_DEFAULT_HEIGHT,
   HUD_DEFAULT_WIDTH,
+  HUD_MAX_HEIGHT,
+  HUD_MAX_WIDTH,
   HUD_MINIMAL_HEIGHT,
   HUD_MINIMAL_WIDTH,
+  HUD_MIN_HEIGHT,
+  HUD_MIN_WIDTH,
   MAX_HUD_OPACITY,
   MIN_HUD_OPACITY,
+  clampUiZoomFactor,
 } from '../../shared/constants';
-import type { HudMode, WindowPosition } from '../../shared/types';
+import type { HudMode, WindowPosition, WindowSize } from '../../shared/types';
 
 export interface Rect {
   x: number;
@@ -21,11 +27,150 @@ export interface Size {
   height: number;
 }
 
-/** 按展示模式返回 HUD 窗口目标尺寸 */
-export function getHudSizeForMode(mode: HudMode): Size {
+/** 将标准模式 HUD 尺寸钳制在当前缩放倍率对应的 [MIN, MAX]（及可选目标工作区宽高）内，非法或空值回退默认尺寸 */
+export function clampHudStandardSize(
+  size: Size | WindowSize | null | undefined,
+  workArea?: Rect,
+  zoomFactor = DEFAULT_UI_ZOOM_FACTOR
+): Size {
+  const z = clampUiZoomFactor(zoomFactor);
+  const rawW =
+    size && typeof size.width === 'number' && Number.isFinite(size.width) && size.width > 0
+      ? size.width
+      : HUD_DEFAULT_WIDTH;
+  const rawH =
+    size && typeof size.height === 'number' && Number.isFinite(size.height) && size.height > 0
+      ? size.height
+      : HUD_DEFAULT_HEIGHT;
+
+  const scaledMinW = Math.round(HUD_MIN_WIDTH * z);
+  const scaledMinH = Math.round(HUD_MIN_HEIGHT * z);
+  const scaledMaxW = Math.round(HUD_MAX_WIDTH * z);
+  const scaledMaxH = Math.round(HUD_MAX_HEIGHT * z);
+
+  const maxW = workArea ? Math.min(scaledMaxW, Math.max(1, Math.round(workArea.width))) : scaledMaxW;
+  const maxH = workArea ? Math.min(scaledMaxH, Math.max(1, Math.round(workArea.height))) : scaledMaxH;
+  const minW = Math.min(scaledMinW, maxW);
+  const minH = Math.min(scaledMinH, maxH);
+
+  return {
+    width: Math.round(clamp(rawW, minW, maxW)),
+    height: Math.round(clamp(rawH, minH, maxH)),
+  };
+}
+
+/** 按展示模式与界面缩放倍率返回 HUD 窗口目标尺寸（极简模式随倍率等比联动尺寸，标准模式恢复已保存尺寸并钳制） */
+export function getHudSizeForMode(
+  mode: HudMode,
+  savedStandardSize?: Size | null,
+  zoomFactor = DEFAULT_UI_ZOOM_FACTOR
+): Size {
+  if (mode === 'minimal') {
+    return getHudMinSizeForMode('minimal', zoomFactor);
+  }
+  return clampHudStandardSize(savedStandardSize, undefined, zoomFactor);
+}
+
+/** 按展示模式与界面缩放倍率返回 HUD 窗口最小允许尺寸 */
+export function getHudMinSizeForMode(
+  mode: HudMode,
+  zoomFactor = DEFAULT_UI_ZOOM_FACTOR
+): Size {
+  const z = clampUiZoomFactor(zoomFactor);
   return mode === 'minimal'
-    ? { width: HUD_MINIMAL_WIDTH, height: HUD_MINIMAL_HEIGHT }
-    : { width: HUD_DEFAULT_WIDTH, height: HUD_DEFAULT_HEIGHT };
+    ? { width: Math.round(HUD_MINIMAL_WIDTH * z), height: Math.round(HUD_MINIMAL_HEIGHT * z) }
+    : { width: Math.round(HUD_MIN_WIDTH * z), height: Math.round(HUD_MIN_HEIGHT * z) };
+}
+
+/** 按展示模式与界面缩放倍率返回 HUD 窗口最大允许尺寸 */
+export function getHudMaxSizeForMode(
+  mode: HudMode,
+  zoomFactor = DEFAULT_UI_ZOOM_FACTOR
+): Size {
+  const z = clampUiZoomFactor(zoomFactor);
+  return mode === 'minimal'
+    ? { width: Math.round(HUD_MINIMAL_WIDTH * z), height: Math.round(HUD_MINIMAL_HEIGHT * z) }
+    : { width: Math.round(HUD_MAX_WIDTH * z), height: Math.round(HUD_MAX_HEIGHT * z) };
+}
+
+export interface ZoomAdjustedHudBoundsResult {
+  nextBounds: Rect;
+  shouldResize: boolean;
+  minSize: Size;
+  maxSize: Size;
+}
+
+/**
+ * 计算界面缩放倍率变更后 HUD 窗体的目标边界与新约束：
+ * - 极简模式：按 round(320*z) × round(212*z)（受工作区钳制）沿原有左/右边缘对齐联动尺寸，避免裁切 3 条自选股
+ * - 标准模式：默认尊重当前窗口大小不强行改写，仅当当前窗口超出新倍率下的合法 [min, max] 范围时才最小干预调整
+ */
+export function computeZoomAdjustedHudBounds(
+  mode: HudMode,
+  currentBounds: Rect,
+  zoomFactor: number,
+  workAreas: readonly Rect[],
+  primaryWorkArea: Rect
+): ZoomAdjustedHudBoundsResult {
+  const z = clampUiZoomFactor(zoomFactor);
+  const areas = workAreas.length > 0 ? workAreas : [primaryWorkArea];
+  const minSize = getHudMinSizeForMode(mode, z);
+  const maxSize = getHudMaxSizeForMode(mode, z);
+
+  if (mode === 'minimal') {
+    const nextBounds = computeResizedHudBounds(currentBounds, minSize, areas, primaryWorkArea);
+    const shouldResize =
+      nextBounds.width !== currentBounds.width ||
+      nextBounds.height !== currentBounds.height ||
+      nextBounds.x !== currentBounds.x ||
+      nextBounds.y !== currentBounds.y;
+    return {
+      nextBounds,
+      shouldResize,
+      minSize: {
+        width: Math.min(minSize.width, nextBounds.width),
+        height: Math.min(minSize.height, nextBounds.height),
+      },
+      maxSize: {
+        width: Math.min(maxSize.width, nextBounds.width),
+        height: Math.min(maxSize.height, nextBounds.height),
+      },
+    };
+  }
+
+  const wa = findTargetWorkArea(currentBounds, areas, primaryWorkArea);
+  const effectiveMaxW = Math.min(maxSize.width, Math.max(1, Math.round(wa.width)));
+  const effectiveMaxH = Math.min(maxSize.height, Math.max(1, Math.round(wa.height)));
+  const effectiveMinW = Math.min(minSize.width, effectiveMaxW);
+  const effectiveMinH = Math.min(minSize.height, effectiveMaxH);
+
+  const clampedWidth = Math.round(clamp(currentBounds.width, effectiveMinW, effectiveMaxW));
+  const clampedHeight = Math.round(clamp(currentBounds.height, effectiveMinH, effectiveMaxH));
+
+  if (clampedWidth === currentBounds.width && clampedHeight === currentBounds.height) {
+    return {
+      nextBounds: { ...currentBounds },
+      shouldResize: false,
+      minSize: { width: effectiveMinW, height: effectiveMinH },
+      maxSize: { width: effectiveMaxW, height: effectiveMaxH },
+    };
+  }
+
+  const nextBounds = computeResizedHudBounds(
+    currentBounds,
+    { width: clampedWidth, height: clampedHeight },
+    areas,
+    primaryWorkArea
+  );
+  return {
+    nextBounds,
+    shouldResize: true,
+    minSize: {
+      width: Math.min(effectiveMinW, nextBounds.width),
+      height: Math.min(effectiveMinH, nextBounds.height),
+    },
+    maxSize: { width: effectiveMaxW, height: effectiveMaxH },
+  };
 }
 
 /** 将 HUD 透明度钳制在 [0.3, 1.0]，非法值回退默认值 */
@@ -113,22 +258,45 @@ export function resolveHudBounds(
     Number.isFinite(savedPosition.x) &&
     Number.isFinite(savedPosition.y)
   ) {
-    const candidate: Rect = {
+    const rawCandidate: Rect = {
       x: Math.round(savedPosition.x),
       y: Math.round(savedPosition.y),
-      width: hudSize.width,
-      height: hudSize.height,
+      width: Math.round(hudSize.width),
+      height: Math.round(hudSize.height),
+    };
+
+    const targetWa = findTargetWorkArea(rawCandidate, areas, primaryWorkArea);
+    const fitWidth = Math.min(rawCandidate.width, Math.max(1, Math.round(targetWa.width)));
+    const fitHeight = Math.min(rawCandidate.height, Math.max(1, Math.round(targetWa.height)));
+    const candidate: Rect = {
+      x: rawCandidate.x,
+      y: rawCandidate.y,
+      width: fitWidth,
+      height: fitHeight,
     };
 
     if (isRectSufficientlyVisible(candidate, areas)) {
-      return candidate;
+      const clampedX =
+        candidate.width < rawCandidate.width
+          ? Math.round(clamp(candidate.x, targetWa.x, targetWa.x + Math.max(0, targetWa.width - candidate.width)))
+          : candidate.x;
+      const clampedY =
+        candidate.height < rawCandidate.height
+          ? Math.round(clamp(candidate.y, targetWa.y, targetWa.y + Math.max(0, targetWa.height - candidate.height)))
+          : candidate.y;
+      return {
+        x: clampedX,
+        y: clampedY,
+        width: candidate.width,
+        height: candidate.height,
+      };
     }
 
     // 寻找重叠最多的显示器；若完全无重叠（例如拔掉了外接副屏），重置回主屏默认位置
     let bestArea: Rect | null = null;
     let bestOverlap = 0;
     for (const wa of areas) {
-      const area = intersectionArea(candidate, wa);
+      const area = intersectionArea(rawCandidate, wa);
       if (area > bestOverlap) {
         bestOverlap = area;
         bestArea = wa;
@@ -136,23 +304,29 @@ export function resolveHudBounds(
     }
 
     if (bestArea) {
-      const maxX = bestArea.x + Math.max(0, bestArea.width - hudSize.width);
-      const maxY = bestArea.y + Math.max(0, bestArea.height - hudSize.height);
+      const safeW = Math.min(rawCandidate.width, Math.max(1, Math.round(bestArea.width)));
+      const safeH = Math.min(rawCandidate.height, Math.max(1, Math.round(bestArea.height)));
+      const maxX = bestArea.x + Math.max(0, bestArea.width - safeW);
+      const maxY = bestArea.y + Math.max(0, bestArea.height - safeH);
       return {
-        x: Math.round(clamp(candidate.x, bestArea.x, maxX)),
-        y: Math.round(clamp(candidate.y, bestArea.y, maxY)),
-        width: hudSize.width,
-        height: hudSize.height,
+        x: Math.round(clamp(rawCandidate.x, bestArea.x, maxX)),
+        y: Math.round(clamp(rawCandidate.y, bestArea.y, maxY)),
+        width: safeW,
+        height: safeH,
       };
     }
   }
 
-  const fallback = getDefaultHudPosition(hudSize, primaryWorkArea);
+  const primaryFitSize: Size = {
+    width: Math.min(Math.round(hudSize.width), Math.max(1, Math.round(primaryWorkArea.width))),
+    height: Math.min(Math.round(hudSize.height), Math.max(1, Math.round(primaryWorkArea.height))),
+  };
+  const fallback = getDefaultHudPosition(primaryFitSize, primaryWorkArea);
   return {
     x: fallback.x,
     y: fallback.y,
-    width: hudSize.width,
-    height: hudSize.height,
+    width: primaryFitSize.width,
+    height: primaryFitSize.height,
   };
 }
 
@@ -271,22 +445,24 @@ export function computeResizedHudBounds(
 ): Rect {
   const areas = workAreas.length > 0 ? workAreas : [primaryWorkArea];
   const wa = findTargetWorkArea(currentBounds, areas, primaryWorkArea);
+  const fitWidth = Math.min(Math.round(nextSize.width), Math.max(1, Math.round(wa.width)));
+  const fitHeight = Math.min(Math.round(nextSize.height), Math.max(1, Math.round(wa.height)));
   const centerX = currentBounds.x + currentBounds.width / 2;
   const waMidX = wa.x + wa.width / 2;
 
   const rawX =
     centerX >= waMidX
-      ? currentBounds.x + currentBounds.width - nextSize.width
+      ? currentBounds.x + currentBounds.width - fitWidth
       : currentBounds.x;
   const rawY = currentBounds.y;
 
-  const maxX = wa.x + Math.max(0, wa.width - nextSize.width);
-  const maxY = wa.y + Math.max(0, wa.height - nextSize.height);
+  const maxX = wa.x + Math.max(0, wa.width - fitWidth);
+  const maxY = wa.y + Math.max(0, wa.height - fitHeight);
 
   return {
     x: Math.round(clamp(rawX, wa.x, maxX)),
     y: Math.round(clamp(rawY, wa.y, maxY)),
-    width: nextSize.width,
-    height: nextSize.height,
+    width: fitWidth,
+    height: fitHeight,
   };
 }
