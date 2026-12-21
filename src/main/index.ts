@@ -44,6 +44,7 @@ import type {
   WatchlistUpdateInput,
 } from '../shared/types';
 import { AlertDispatcher } from './alerts';
+import { fetchSectorSnapshot } from './providers/sectorFlow';
 import {
   buildUninstallCleanupPreview,
   executeUninstallCleanup,
@@ -147,7 +148,32 @@ function syncShellState(): DesktopShellState {
   return state;
 }
 
+let nextSectorPoll = 0;
+let sectorFailures = 0;
+
+/** 跟随原调度器交易日历，板块请求不阻塞指数、自选和告警。 */
+async function pollSectors({ status }: MarketDashboardState): Promise<void> {
+  const now = Date.now();
+  const db = database;
+  if (!db || replayEngine || status.mode !== 'LIVE' || now < nextSectorPoll ||
+      (status.phase !== 'MORNING_SESSION' && status.phase !== 'AFTERNOON_SESSION') ||
+      status.tradeDate !== getShanghaiParts(now).dateStr) return;
+  nextSectorPoll = now + 30_000;
+  try {
+    const rows = await fetchSectorSnapshot();
+    if (db !== database) return;
+    if (!rows.length || rows[0].tradeDate !== status.tradeDate) throw new Error('无当日有效采样');
+    db.saveSectorSamples(rows);
+    sectorFailures = 0;
+  } catch {
+    sectorFailures = Math.min(4, sectorFailures + 1);
+    nextSectorPoll = Date.now() + Math.min(300_000, 30_000 * 2 ** sectorFailures);
+  }
+  windowManager?.sendToDetail(IPC_CHANNELS.SECTOR_UPDATED, null);
+}
+
 function broadcastMarketState(state: MarketDashboardState): void {
+  void pollSectors(state);
   trayManager?.updateMarketState(state);
   windowManager?.broadcast(IPC_CHANNELS.MARKET_STATE_UPDATED, state);
 }
@@ -500,6 +526,16 @@ function registerIpcHandlers(): void {
     return {
       ...result,
       error: sanitizeErrorText(result.error),
+    };
+  });
+
+  ipcMain.handle(IPC_CHANNELS.SECTOR_GET, (_event, code: string) => {
+    if (!database || typeof code !== 'string' || !/^BK\d{4,8}$/.test(code)) {
+      throw new Error('无效的板块代码');
+    }
+    return {
+      ...database.getSectorSamples(code),
+      error: sectorFailures ? '板块采集失败，已降频重试' : null,
     };
   });
 

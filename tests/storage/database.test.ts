@@ -539,3 +539,28 @@ describe('AppDatabase', () => {
     db.close();
   });
 });
+
+it('板块采样按分钟覆盖，重启恢复，跨日不串联并按交易日清理', () => {
+  const file = createTempDbPath();
+  const sample = {
+    code: 'BK0475', name: '银行Ⅱ', tradeDate: '2026-12-18', minuteIndex: 55,
+    observedAt: 1000, quoteTime: 900, price: 4400, changePct: 1, turnover: 5000,
+    superNet: 1, largeNet: 2, mediumNet: 3, smallNet: -6,
+  };
+  const db = new AppDatabase(file);
+  db.saveSectorSamples([sample]);
+  const updated = { ...sample, observedAt: 31000, quoteTime: 30000, price: 4401 };
+  db.saveSectorSamples([updated]);
+  db.saveSectorSamples([sample]);
+  db.close();
+  const restored = new AppDatabase(file);
+  expect(restored.getSectorSamples('BK0475').samples).toEqual([updated]);
+  expect(restored.getSectorSamples('BK0737').samples).toEqual([]);
+  restored.upsertTradingDays(['2026-12-18','2026-12-21'].map(date => ({ date, isOpen: true })));
+  restored.pruneOlderThanTradingDays(1, '2026-12-21');
+  expect(restored.getSectorSamples('BK0475').samples).toEqual([]);
+  const today = { ...sample, tradeDate: '2026-12-21' };
+  restored.saveSectorSamples([sample, today]);
+  expect(restored.getSectorSamples('BK0475').samples).toEqual([today]);
+  restored.close();
+});

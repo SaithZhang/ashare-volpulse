@@ -9,6 +9,7 @@ import {
   MarkPointComponent,
   TooltipComponent,
 } from 'echarts/components';
+import { LabelLayout } from 'echarts/features';
 import { CanvasRenderer } from 'echarts/renderers';
 import { buildEnergyChartDataset } from '../../../shared/chartData';
 import type { AlertEventRow, MarketDashboardState } from '../../../shared/types';
@@ -27,6 +28,7 @@ echarts.use([
   MarkLineComponent,
   MarkPointComponent,
   CanvasRenderer,
+  LabelLayout,
 ]);
 
 export interface EnergyDualChartProps {
@@ -50,16 +52,31 @@ export function EnergyDualChart({
   slopeWindow,
   uiZoomFactor,
 }: EnergyDualChartProps) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const chartRef = useRef<echarts.ECharts | null>(null);
-  const initDprRef = useRef<number>(getCurrentDevicePixelRatio());
-
   const dataset = useMemo(
     () => buildEnergyChartDataset({ market, symbol, alerts, slopeWindow }),
     [market, symbol, alerts, slopeWindow]
   );
-  const datasetRef = useRef(dataset);
-  datasetRef.current = dataset;
+  const option = useMemo(() => buildEnergyChartOption(dataset), [dataset]);
+  return (
+    <ChartCanvas
+      option={option}
+      uiZoomFactor={uiZoomFactor}
+      emptyMessage={dataset.hasData ? undefined : dataset.degradedReason ?? '当前标的尚无可用今/昨分时曲线，未用 0 填充'}
+    />
+  );
+}
+
+export function ChartCanvas({ option, uiZoomFactor, emptyMessage }: {
+  option: echarts.EChartsCoreOption;
+  uiZoomFactor?: number;
+  emptyMessage?: string;
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<echarts.ECharts | null>(null);
+  const initDprRef = useRef<number>(getCurrentDevicePixelRatio());
+
+  const optionRef = useRef(option);
+  optionRef.current = option;
 
   const initChartInstance = (el: HTMLDivElement): echarts.ECharts => {
     const dpr = getCurrentDevicePixelRatio();
@@ -72,7 +89,7 @@ export function EnergyDualChart({
     return instance;
   };
 
-  // 初始化单个 ECharts 实例并在卸载时销毁，避免高频更新产生实例泄漏（首次渲染由下方 [dataset] effect 统一 setOption，避免双次构图）
+  // 初始化单个 ECharts 实例并在卸载时销毁，避免高频更新产生实例泄漏（首次渲染由下方 [option] effect 统一 setOption，避免双次构图）
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -89,7 +106,7 @@ export function EnergyDualChart({
         if (Math.abs(latestDpr - initDprRef.current) > 0.01) {
           current.dispose();
           const rebuilt = initChartInstance(el);
-          rebuilt.setOption(buildEnergyChartOption(datasetRef.current), {
+          rebuilt.setOption(optionRef.current, {
             notMerge: true,
           });
         } else {
@@ -124,7 +141,7 @@ export function EnergyDualChart({
         if (Math.abs(latestDpr - initDprRef.current) > 0.01) {
           current.dispose();
           const rebuilt = initChartInstance(el);
-          rebuilt.setOption(buildEnergyChartOption(datasetRef.current), {
+          rebuilt.setOption(optionRef.current, {
             notMerge: true,
           });
         } else {
@@ -143,20 +160,19 @@ export function EnergyDualChart({
   useEffect(() => {
     const instance = chartRef.current;
     if (!instance || instance.isDisposed()) return;
-    const option = buildEnergyChartOption(dataset);
     instance.setOption(option, {
       notMerge: false,
       replaceMerge: ['series'],
     });
-  }, [dataset]);
+  }, [option]);
 
   return (
     <div className="chart-container-wrap">
       <div ref={containerRef} className="chart-canvas" />
-      {!dataset.hasData && (
+      {emptyMessage && (
         <div className="chart-empty-overlay">
           <span className="badge badge-warn">降级 / 暂无分时数据</span>
-          <span>{dataset.degradedReason ?? '当前标的尚无可用今/昨分时曲线，未用 0 填充'}</span>
+          <span>{emptyMessage}</span>
         </div>
       )}
     </div>

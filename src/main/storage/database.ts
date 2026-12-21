@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_RETENTION_TRADING_DAYS } from '../../shared/constants';
+import type { SectorInfo, SectorSample } from '../../shared/sectorFlow';
 import type {
   AlertDirection,
   AlertEventInput,
@@ -39,11 +40,18 @@ export class AppDatabase {
   }
 
   /**
-   * 幂等初始化 6 张核心表与查询索引（严格对齐 docs/PLAN.md Phase 1 任务 2）。
+   * 幂等初始化核心表与查询索引。
    * 重复调用不会破坏已有数据。
    */
   private initSchema(): void {
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS sector_samples (
+        trade_date TEXT NOT NULL, code TEXT NOT NULL, minute_index INTEGER NOT NULL,
+        observed_at INTEGER NOT NULL, quote_time INTEGER NOT NULL,
+        price REAL NOT NULL, change_pct REAL NOT NULL, turnover REAL NOT NULL,
+        super_net REAL NOT NULL, large_net REAL NOT NULL, medium_net REAL NOT NULL, small_net REAL NOT NULL,
+        PRIMARY KEY (trade_date, code, minute_index)
+      ) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS trading_days (
         date TEXT PRIMARY KEY,
         is_open INTEGER NOT NULL
@@ -166,6 +174,41 @@ export class AppDatabase {
       this.db.exec('ROLLBACK');
       throw err;
     }
+  }
+
+  /** 每个行业、每分钟仅保留最新有效采样。名称单独存一份，避免逐分钟重复。 */
+  saveSectorSamples(rows: readonly SectorSample[]): void {
+    if (!rows.length) return;
+    const insert = this.db.prepare(`
+      INSERT INTO sector_samples VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (trade_date, code, minute_index) DO UPDATE SET
+        observed_at=excluded.observed_at, quote_time=excluded.quote_time,
+        price=excluded.price, change_pct=excluded.change_pct, turnover=excluded.turnover,
+        super_net=excluded.super_net, large_net=excluded.large_net,
+        medium_net=excluded.medium_net, small_net=excluded.small_net
+      WHERE excluded.observed_at > observed_at AND excluded.quote_time >= quote_time
+    `);
+    this.runInTransaction(() => {
+      for (const r of rows) {
+        insert.run(r.tradeDate, r.code, r.minuteIndex, r.observedAt, r.quoteTime,
+          r.price, r.changePct, r.turnover, r.superNet, r.largeNet, r.mediumNet, r.smallNet);
+      }
+      this.setSetting('sector.catalog', rows.map(({ code, name }) => ({ code, name })));
+    });
+  }
+
+  getSectorSamples(code: string) {
+    const sectors = this.getSetting<SectorInfo[]>('sector.catalog') ?? [];
+    const samples = this.db.prepare(`
+      SELECT trade_date AS tradeDate, code, minute_index AS minuteIndex,
+             observed_at AS observedAt, quote_time AS quoteTime, price, change_pct AS changePct,
+             turnover, super_net AS superNet, large_net AS largeNet,
+             medium_net AS mediumNet, small_net AS smallNet
+      FROM sector_samples WHERE trade_date=(SELECT MAX(trade_date) FROM sector_samples)
+        AND code=? ORDER BY minute_index
+    `).all(code) as unknown as Omit<SectorSample, 'name'>[];
+    const name = sectors.find(s => s.code === code)?.name ?? code;
+    return { sectors, samples: samples.map(row => ({ ...row, name })) };
   }
 
   // ---------------------------------------------------------------------------
@@ -662,6 +705,7 @@ export class AppDatabase {
 
     const cutoffDate = recentOpenDays[recentOpenDays.length - 1];
     const deleted = this.runInTransaction(() => {
+      this.db.prepare('DELETE FROM sector_samples WHERE trade_date < ?').run(cutoffDate);
       const barsRes = this.db
         .prepare('DELETE FROM intraday_bars WHERE trade_date < ?')
         .run(cutoffDate);

@@ -284,7 +284,7 @@ export interface WindowSize {
 }
 
 /** 详情浮层页签 */
-export type DetailTab = 'chart' | 'replay' | 'watchlist' | 'alerts' | 'settings';
+export type DetailTab = 'chart' | 'sectors' | 'replay' | 'watchlist' | 'alerts' | 'settings';
 
 /** 打开详情浮层的可选参数 */
 export interface OpenDetailOptions {

@@ -1906,3 +1906,35 @@ body,
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
   backdrop-filter: blur(8px);
 }
+
+/* 行业板块的分时资金标记 */
+.sector-head,
+.sector-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sector-controls select {
+  width: 192px;
+  color-scheme: dark;
+}
+
+.sector-legend {
+  gap: 6px 16px;
+  margin-bottom: 10px;
+  font-size: 12px;
+}
+
+.sector-legend label {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  cursor: pointer;
+}
+
+.sector-legend span {
+  color: var(--text-secondary);
+  font-size: 11px;
+}

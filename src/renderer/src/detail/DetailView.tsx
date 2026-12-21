@@ -27,6 +27,7 @@ import {
 import { ZoomToast } from '../components/ZoomToast';
 import { AlertsPanel, type AlertHistoryScope } from './AlertsPanel';
 import { EnergyDualChart } from './EnergyDualChart';
+import { SectorPanel } from './SectorPanel';
 import {
   ReplayConsolePanel,
   shouldShowPostCloseReplayGuide,
@@ -435,6 +436,15 @@ export function DetailView() {
             >
               分时能量
             </button>
+            {!replay && (
+              <button
+                type="button"
+                className={`tab-btn ${activeTab === 'sectors' ? 'active' : ''}`}
+                onClick={() => setActiveTab('sectors')}
+              >
+                板块资金
+              </button>
+            )}
             <button
               type="button"
               className={`tab-btn ${activeTab === 'replay' ? 'active' : ''}`}
@@ -652,6 +662,10 @@ export function DetailView() {
                 </div>
               </section>
             </>
+          )}
+
+          {activeTab === 'sectors' && !replay && (
+            <SectorPanel status={market?.status} uiZoomFactor={shell?.settings.uiZoomFactor} />
           )}
 
           {activeTab === 'replay' && (

@@ -1,4 +1,5 @@
 import type { ReplaySpeedMultiplier } from './constants';
+import type { SectorView } from './sectorFlow';
 import type {
   AlertDirection,
   AlertDispatchPayload,
@@ -40,6 +41,8 @@ export const IPC_CHANNELS = {
   MARKET_GET_STATE: 'market:get-state',
   MARKET_REFRESH_NOW: 'market:refresh-now',
   MARKET_STATE_UPDATED: 'market:state-updated',
+  SECTOR_GET: 'sector:get',
+  SECTOR_UPDATED: 'sector:updated',
   ALERT_TRIGGERED: 'alert:triggered',
   ALERT_GET_RECENT: 'alert:get-recent',
   ALERT_MARK_READ: 'alert:mark-read',
@@ -107,6 +110,8 @@ export interface PreloadApi {
   testHithinkConnection(): Promise<ProviderHealthStatus>;
   getDatabaseRetentionStats(): Promise<DatabaseRetentionStats>;
   getMarketState(): Promise<MarketDashboardState | null>;
+  getSectorFlow(code: string): Promise<SectorView>;
+  onSectorUpdated(listener: () => void): () => void;
   refreshMarketNow(): Promise<MarketDashboardState | null>;
   searchTickers(keyword: string, limit?: number): Promise<TickerSearchResult[]>;
   getMonitorConfig(): Promise<MonitorConfig>;
