@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
@@ -206,6 +207,11 @@ function renderHud(overrides?: Partial<HudContentProps>): string {
 }
 
 describe('HUD minimal mode', () => {
+  it('does not loop animations on the HUD frame or live slope indicator', () => {
+    const theme = readFileSync(new URL('../../src/renderer/src/styles/theme.css', import.meta.url), 'utf8');
+    expect(theme).not.toMatch(/\.(?:hud-shell|slope-)[^{}]*\{[^{}]*animation[^;{}]*\binfinite\b/);
+  });
+
   it('selects at most 3 watchlist stocks in order without padding', () => {
     const stocks = [
       makeStock('600519.SH', '贵州茅台', 1580, 1.2),
@@ -317,6 +323,18 @@ describe('HUD minimal mode', () => {
     expect(standardHtml).toContain('东方财富');
     expect(standardHtml).toContain('>简</button>');
     expect(standardHtml).toContain('hud-footer');
+
+    // 横幅始终复用自选股标题栏，不能作为额外一行挤压列表。
+    for (const watchlistExpanded of [true, false]) {
+      const html = renderHud({
+        shell: makeShellState('standard'),
+        activeAlert: alertPayload,
+        watchlistExpanded,
+      });
+      const bar = html.slice(html.indexOf('class="hud-section-bar"'), html.indexOf('+ 管理'));
+      expect(bar).toContain('hud-alert-banner no-drag surge');
+      expect(bar).toContain('沪深两市 · 急放');
+    }
 
     // 当用户在设置中开启可选扩展指数时，标准模式 HUD 应完整展示全部已开启指数（不被截断为 4 条）
     const expandedStandardHtml = renderHud({

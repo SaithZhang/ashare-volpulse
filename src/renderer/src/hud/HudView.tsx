@@ -497,7 +497,7 @@ export function HudContent({
           </div>
         )}
 
-        {/* 核心 Hero 区：沪深两市总成交额 + 同比 + 预测全天 + 趋势斜率脉冲 */}
+        {/* 核心 Hero 区：沪深两市总成交额 + 同比 + 预测全天 + 趋势斜率 */}
         <div
           className="hud-hero no-drag"
           onClick={() => onOpenDetail({ symbol: MARKET_TOTAL_SYMBOL, tab: 'chart' })}
@@ -599,6 +599,19 @@ export function HudContent({
             >
               <span>{watchlistExpanded ? '▾' : '▸'} 自选股 ({watchlistItems.length})</span>
             </button>
+            {/* 复用标题栏空位，告警出现和消失时保持列表高度与滚动位置。 */}
+            {activeAlert && (
+              <div
+                className={`hud-alert-banner no-drag ${alertPresentation.bannerClass}`}
+                onClick={() => onOpenDetail({ symbol: activeAlert.symbol, tab: 'alerts' })}
+                title={`${alertPresentation.summaryText}（点击查看异动事件流）`}
+              >
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {alertPresentation.summaryText}
+                </span>
+                {activeAlert.muted && <span className="badge badge-warn">静音</span>}
+              </div>
+            )}
             <button
               type="button"
               className="icon-btn"
@@ -697,20 +710,6 @@ export function HudContent({
             </div>
           )}
         </div>
-
-        {/* 呼吸告警即时横幅 */}
-        {activeAlert && (
-          <div
-            className={`hud-alert-banner no-drag ${alertPresentation.bannerClass}`}
-            onClick={() => onOpenDetail({ symbol: activeAlert.symbol, tab: 'alerts' })}
-            title="点击查看异动事件流"
-          >
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {alertPresentation.summaryText}
-            </span>
-            {activeAlert.muted && <span className="badge badge-warn">静音</span>}
-          </div>
-        )}
 
         {/* 底部极简状态条：数据源、更新时间、延迟/降级提示、透明度滑块、快捷操作 */}
         <footer className="hud-footer no-drag">
