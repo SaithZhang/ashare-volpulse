@@ -1877,6 +1877,75 @@ body,
   font-weight: 400;
 }
 
+.trade-mode, .trade-summary, .trade-line, .trade-summary label, .trade-leg {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 10px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.trade-mode, .trade-note, .trade-row {
+  padding-top: 7px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.trade-summary {
+  margin: 6px 0;
+}
+
+.trade-summary label, .trade-line > strong:last-child {
+  margin-left: auto;
+}
+
+.trade-summary label {
+  gap: 5px;
+}
+
+.trade-summary .text-input {
+  width: auto;
+  padding: 3px 6px;
+  font-size: 11px;
+}
+
+.trade-summary input.text-input {
+  width: 96px;
+}
+
+.trade-row {
+  padding-bottom: 7px;
+}
+
+.trade-line {
+  margin-bottom: 4px;
+}
+
+.trade-leg {
+  background: rgba(13, 17, 23, .65);
+  color: var(--text-primary);
+  cursor: pointer;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 2px 7px 2px 2px;
+  gap: 6px;
+}
+
+.trade-leg:disabled {
+  cursor: default;
+  border-style: dashed;
+}
+
+.trade-leg:enabled:hover, .trade-leg[aria-current] {
+  border-color: var(--color-flat);
+  background: var(--color-flat-soft);
+}
+
+.trade-note {
+  margin-top: 5px;
+  line-height: 1.5;
+}
+
 /* 卸载全量清理二次确认弹窗 */
 .cleanup-modal-card {
   width: 600px;

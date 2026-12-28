@@ -205,7 +205,7 @@ export function buildEnergyChartDataset(params: {
   market: MarketDashboardState | null;
   symbol: string;
   alerts: readonly AlertEventRow[];
-  recordedFusionSignals?: readonly ReplayFusionSignal[];
+  fusionSignals?: readonly ReplayFusionSignal[];
   slopeWindow?: number;
   expandThresholdPct?: number;
   shrinkThresholdPct?: number;
@@ -558,7 +558,7 @@ export function buildEnergyChartDataset(params: {
   }
 
   const fusionSignals = market.status.mode === 'REPLAY' && market.watchlist.some((w) => w.symbol === symbol)
-    ? (params.recordedFusionSignals ?? []).filter(
+    ? (params.fusionSignals ?? []).filter(
         (signal) => signal.symbol === symbol && signal.tradeDate === displayDate
       )
     : [];

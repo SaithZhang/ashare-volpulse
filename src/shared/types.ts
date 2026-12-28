@@ -801,11 +801,19 @@ export type ReplayMonitorParams = Pick<
 
 export type ReplayTriggerReason = 'init' | 'load' | 'play' | 'seek' | 'step' | 'recompute';
 
-/** 盘中已记录的做 T 提醒，独立于回放重新计算的量能告警。 */
+/** 做 T 标记。策略重演与盘中提醒分开传输，均不参与回放告警派发。 */
 export type ReplayFusionSignal = AlertEventRow & {
   eventType: 'FUSION_BUY' | 'FUSION_SELL';
   fusionMeta: FusionAlertMeta;
 };
+
+export interface ReplayStrategyState {
+  /** 进入本交易日时仍未配对的开仓，不能画在当日图上。 */
+  carried: ReplayFusionSignal[];
+  /** 仅截至当前回放分钟，按触发顺序排列。 */
+  signals: ReplayFusionSignal[];
+  warnings: string[];
+}
 
 /** 独立复盘回放控制台会话态（与实盘运行态完全隔离） */
 export interface ReplaySessionState {
@@ -827,6 +835,7 @@ export interface ReplaySessionState {
   alerts: AlertDispatchPayload[];
   /** 截至当前分钟的盘中做 T 信号，倒序，只读且不参与通知或持仓更新。 */
   recordedFusionSignals: ReplayFusionSignal[];
+  strategyReplay: ReplayStrategyState;
   /** 仅动态播放单步推进新触发的告警（load/seek/step/recompute 时为空，防误发声） */
   newlyTriggeredAlerts: AlertDispatchPayload[];
   /** 当前交易日全天（0..240）累计触发回放告警总数 */

@@ -1,0 +1,184 @@
+import {
+  FusionStrategyEngine,
+  computeMarketFusionContext,
+  isFusionAlertEventType,
+  resolveFusionSymbolStrategy,
+  type FusionSymbolEvaluationInput,
+} from '../../core/fusionStrategyEngine';
+import { aggregateMarketTotalSeries } from '../../core/marketAggregator';
+import { LAST_MINUTE_INDEX, minuteIndexToLabel, shanghaiToTimestampMs } from '../../core/tradingClock';
+import { computeChangePct, resolvePrevClose } from '../../core/volumePriceQuadrant';
+import { FUSION_REQUIRED_INDEX_SYMBOLS, MARKET_TOTAL_COMPONENTS, REPLAY_ALERT_PREFIX } from '../../shared/constants';
+import { toAggregatorBars } from '../../shared/seriesGuards';
+import type {
+  FusionPositionRow,
+  FusionStrategyConfig,
+  IntradayBarRow,
+  ReplayFusionSignal,
+  ReplayStrategyState,
+  WatchlistItemRow,
+} from '../../shared/types';
+import { loadMarketTotalMultiDayBaseline } from '../storage/baselineLoader';
+import type { AppDatabase } from '../storage/database';
+import { loadMarketTotalPredictionProfile } from '../storage/predictionProfileLoader';
+import { resolvePrevReplayTradeDate } from './dayReplayEngine';
+
+interface StrategyDay {
+  positions: FusionPositionRow[];
+  carried: ReplayFusionSignal[];
+  signals: ReplayFusionSignal[];
+  warnings: Map<string, number>;
+}
+
+function pendingEntries(day?: StrategyDay): ReplayFusionSignal[] {
+  if (!day) return [];
+  const pending = new Map<string, ReplayFusionSignal>();
+  for (const signal of [...day.carried, ...day.signals]) {
+    if (signal.fusionMeta.limitBlocked) continue;
+    if (signal.fusionMeta.isEntry) pending.set(signal.symbol, signal);
+    else pending.delete(signal.symbol);
+  }
+  return [...pending.values()];
+}
+
+/** 仅从分钟行情构建独立的连续交易日模拟仓。绝不水合实盘仓位、已发规则键或用户操作。 */
+export class StrategyReplay {
+  private readonly days = new Map<string, StrategyDay>();
+  private cacheKey = '';
+  private current: StrategyDay | null = null;
+
+  constructor(private readonly db: AppDatabase) {}
+
+  invalidate(dates?: readonly string[]): void {
+    const first = dates?.length ? [...dates].sort()[0] : null;
+    for (const date of this.days.keys()) {
+      if (!first || date >= first) this.days.delete(date);
+    }
+  }
+
+  load(date: string, settings?: FusionStrategyConfig): void {
+    const items = this.db.getWatchlist().filter((item) => resolveFusionSymbolStrategy(item.symbol));
+    const config = new FusionStrategyEngine({ ...settings, enabled: true }).getConfig();
+    const key = JSON.stringify([config, items.map(({ symbol, name }) => [symbol, name])]);
+    if (this.cacheKey !== key) this.invalidate();
+    this.cacheKey = key;
+    const dates = this.db.getRecordedBarDates().filter((d) => d <= date).sort();
+    const open = new Set(this.db.getTradingDays(true).map((d) => d.date));
+    // 每日只运行一次，上一日尚未平仓时继承引擎状态与原开仓点，包含隔夜和封板顺延。
+    for (const day of dates) {
+      if (this.days.has(day)) continue;
+      const prev = resolvePrevReplayTradeDate(day, dates, open);
+      this.days.set(day, this.runDay(day, prev, items, config));
+    }
+    this.current = this.days.get(date) ?? null;
+  }
+
+  visible(step: number): ReplayStrategyState {
+    const day = this.current;
+    if (!day) return { carried: [], signals: [], warnings: [] };
+    return {
+      carried: day.carried,
+      signals: day.signals.filter((s) => s.minuteIndex + 1 <= step),
+      warnings: [...day.warnings].filter(([, since]) => since <= step).map(([reason]) => reason),
+    };
+  }
+
+  private runDay(
+    tradeDate: string, prev: string | null, items: WatchlistItemRow[], config: FusionStrategyConfig
+  ): StrategyDay {
+    const prior = prev ? this.days.get(prev) : undefined;
+    const result: StrategyDay = {
+      positions: [], carried: pendingEntries(prior), signals: [], warnings: new Map(),
+    };
+    const warn = (reason: string, step = 0) => {
+      if (!result.warnings.has(reason)) result.warnings.set(reason, step);
+    };
+    if (!items.length) {
+      warn('当前自选中没有适用的股票或 ETF');
+      return result;
+    }
+    if (!prev || !prior) {
+      warn('缺少上一交易日行情，无法建立基线');
+      return result;
+    }
+    const engine = new FusionStrategyEngine(config);
+    engine.hydrate(tradeDate, prior.positions, []);
+    const series = (symbol: string) => {
+      const prevClose = resolvePrevClose({ prevSeries: this.db.getIntradayBars(symbol, prev) });
+      const bars = this.db.getIntradayBars(symbol, tradeDate);
+      return { prevClose, byMinute: new Map(bars.map((b) => [b.minuteIndex, b])) };
+    };
+    const [sse50, csi1000] = FUSION_REQUIRED_INDEX_SYMBOLS.map(series);
+    const useSpread = config.rl2;
+    if (useSpread && (!sse50.prevClose || !csi1000.prevClose)) {
+      warn('辅助指数昨收缺失，暂停开仓');
+      if (!result.carried.length) return result;
+    }
+    const total = (date: string) => {
+      const [sh, sz] = MARKET_TOTAL_COMPONENTS.map((symbol) =>
+        toAggregatorBars(this.db.getIntradayBars(symbol, date))
+      );
+      return aggregateMarketTotalSeries(sh, sz).bars;
+    };
+    const prevBars = total(prev);
+    const prevFullDayTurnover = prevBars.at(-1)?.minuteIndex === LAST_MINUTE_INDEX
+      ? prevBars.at(-1)!.cumTurnover : null;
+    if (!prevFullDayTurnover) warn('两市昨日收盘数据缺失，暂停开仓');
+    const market = new Map(total(tradeDate).map((b) => [b.minuteIndex, b]));
+    const todayBars: Array<(typeof prevBars)[number]> = [];
+    const predictionProfile = loadMarketTotalPredictionProfile(this.db, tradeDate);
+    const baseline5dBars = loadMarketTotalMultiDayBaseline(this.db, tradeDate)?.bars ?? null;
+    if (!baseline5dBars) warn('缺少多日基线，无法评估午后量能出场条件');
+    const stocks = items.map(({ symbol, name }) => ({
+      symbol, name, ...series(symbol), history: [] as IntradayBarRow[],
+    }));
+    const change = (index: typeof sse50, t: number) =>
+      computeChangePct(index.byMinute.get(t)?.price, index.prevClose);
+
+    // 用 t 的完整分钟收价近似下一分钟首个快照。最后一根收盘后不再虚构下一分钟成交。
+    for (let t = 0; t < LAST_MINUTE_INDEX; t++) {
+      const minuteIndex = t + 1;
+      const step = minuteIndex + 1;
+      const bar = market.get(t);
+      if (bar) todayBars.push(bar);
+      const marketContext = computeMarketFusionContext({
+        todayBars, prevBars, prevFullDayTurnover, predictionProfile, baseline5dBars,
+        minuteIndex: bar ? t : null, currentTodayCumTurnover: bar?.cumTurnover ?? null,
+        sse50ChangePct: change(sse50, t), csi1000ChangePct: change(csi1000, t), config,
+      });
+      const entryDataReady = !!bar && !!prevFullDayTurnover &&
+        (!useSpread || (marketContext.spreadPct !== null && marketContext.mktCumPctPrev !== null));
+      if (!entryDataReady) warn('两市或辅助指数有缺口，缺失分钟不新开仓', step);
+      const symbols: FusionSymbolEvaluationInput[] = [];
+      for (const stock of stocks) {
+        const cur = stock.byMinute.get(t);
+        if (!cur || !(cur.price > 0) || (config.enforceLimits && !stock.prevClose)) {
+          warn(stock.name + ' 分钟行情或昨收缺失，跳过缺失时段', step);
+          continue;
+        }
+        stock.history.push(cur);
+        symbols.push({
+          symbol: stock.symbol, name: stock.name, enabled: true, snapshotValid: true,
+          price: cur.price, prevClose: stock.prevClose, minuteIndex,
+          cumVolume: cur.cumVolume, cumTurnover: cur.cumTurnover, todayBars: stock.history,
+        });
+      }
+      const [hh, mm] = minuteIndexToLabel(minuteIndex).split(':').map(Number);
+      // LIVE 是纯引擎的信号计算开关，这个实例不与调度器、实盘存储或通知通道连接。
+      const batch = engine.evaluate({
+        mode: 'LIVE', phase: minuteIndex < 120 ? 'MORNING_SESSION' : 'AFTERNOON_SESSION',
+        tradeDate, timestampMs: shanghaiToTimestampMs(tradeDate, hh, mm),
+        globalStale: false, entryDataReady, marketContext, symbols,
+      });
+      for (const ev of batch.triggeredEvents) {
+        if (!ev.fusionMeta || !isFusionAlertEventType(ev.eventType)) continue;
+        result.signals.push({
+          ...ev, id: -(result.signals.length + 1), isRead: true, eventType: ev.eventType,
+          fusionMeta: ev.fusionMeta, message: REPLAY_ALERT_PREFIX + ' ' + ev.message,
+        });
+      }
+    }
+    result.positions = engine.getPositions();
+    return result;
+  }
+}

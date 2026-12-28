@@ -36,6 +36,7 @@ import {
   resolveSymbolTurnover,
 } from '../utils/format';
 import { EnergyDualChart } from './EnergyDualChart';
+import { ReplayTradeList } from './ReplayTradeList';
 
 interface NumericParamDraftStrings {
   expandThresholdPct: string;
@@ -179,6 +180,8 @@ export function resolveReplayKeyboardAction(params: {
 
 export interface ReplayConsoleContentProps {
   replayState: ReplaySessionState | null;
+  signalMode: 'strategy' | 'recorded';
+  onSignalModeChange: (mode: 'strategy' | 'recorded') => void;
   selectedSymbol: string;
   uiZoomFactor?: number;
   replayMuted: boolean;
@@ -211,6 +214,8 @@ export interface ReplayConsoleContentProps {
 
 export function ReplayConsoleContent({
   replayState,
+  signalMode,
+  onSignalModeChange,
   selectedSymbol,
   uiZoomFactor,
   replayMuted,
@@ -250,7 +255,13 @@ export function ReplayConsoleContent({
   const playing = Boolean(replayState?.playing);
   const params = replayState?.params ?? null;
   const alerts = replayState?.alerts ?? [];
-  const signals = replayState?.recordedFusionSignals ?? [];
+  const strategy = signalMode === 'strategy';
+  const signals = (strategy ? replayState?.strategyReplay.signals : replayState?.recordedFusionSignals) ?? [];
+  const jumpToSignal = (signal: (typeof signals)[number]) => {
+    onSelectSymbol(signal.symbol);
+    onSeek(signal.minuteIndex + 1);
+    chartPanel.current?.scrollIntoView({ block: 'start' });
+  };
   const totalDayAlertCount = replayState?.totalDayAlertCount ?? 0;
   const alertCounts = replayState?.alertCountBySymbol ?? {};
 
@@ -808,6 +819,22 @@ export function ReplayConsoleContent({
               <span>15:00</span>
             </div>
           </div>
+          <div className="trade-mode">
+            <strong>做 T</strong>
+            <div className="segmented-group">
+              {(['strategy', 'recorded'] as const).map((mode) => (
+                <button type="button" key={mode} aria-pressed={signalMode === mode}
+                  className={`seg-btn ${signalMode === mode ? 'active' : ''}`}
+                  onClick={() => onSignalModeChange(mode)}>
+                  {mode === 'strategy' ? '策略复盘' : '实际提醒回放'}
+                </button>
+              ))}
+            </div>
+            <span className="tone-up">B 买入</span><span className="tone-down">S 卖出</span>
+            <span className="replay-signal-note">{strategy
+              ? '当前策略按分钟重演 · 忽略人工操作 · 模拟成交'
+              : '仅显示当时发出的提醒 · 不推断成交数量'}</span>
+          </div>
         </section>
       )}
 
@@ -912,7 +939,7 @@ export function ReplayConsoleContent({
             market={market}
             symbol={selectedSymbol}
             alerts={alerts}
-            recordedFusionSignals={signals}
+            fusionSignals={signals}
             slopeWindow={metrics?.slopeWindow ?? params?.slopeWindow ?? 5}
             expandThresholdPct={params?.expandThresholdPct}
             shrinkThresholdPct={params?.shrinkThresholdPct}
@@ -937,7 +964,12 @@ export function ReplayConsoleContent({
         </section>
       )}
 
-      {market && (
+      {market && replayState && (
+        <ReplayTradeList active={strategy} state={replayState} selectedSymbol={selectedSymbol}
+          onJump={jumpToSignal} onFullDay={() => onSeek(maxStep)} />
+      )}
+
+      {market && !strategy && (
         <section className="panel-card compact-card replay-signals">
           <div className="panel-title">
             <span>做 T 信号 · 全部标的 {signals.length} 条</span>
@@ -968,9 +1000,7 @@ export function ReplayConsoleContent({
                     title={available ? '点击切换标的并定位到触发分钟' : '已移出自选，仅显示记录'}
                     onClick={(e) => {
                       e.currentTarget.blur();
-                      onSelectSymbol(signal.symbol);
-                      onSeek(signal.minuteIndex + 1);
-                      chartPanel.current?.scrollIntoView({ block: 'start' });
+                      jumpToSignal(signal);
                     }}
                   >
                     <b className="replay-signal-badge" style={{ backgroundColor: label.color }}>
@@ -1122,6 +1152,7 @@ export function ReplayConsolePanel({
   onMonitorConfigApplied,
 }: ReplayConsolePanelProps) {
   const [replayState, setReplayState] = useState<ReplaySessionState | null>(null);
+  const [signalMode, setSignalMode] = useState<'strategy' | 'recorded'>('strategy');
   const [selectedSymbol, setSelectedSymbol] = useState<string>(
     launchRequest?.symbol || MARKET_TOTAL_SYMBOL
   );
@@ -1443,6 +1474,8 @@ export function ReplayConsolePanel({
   return (
     <ReplayConsoleContent
       replayState={replayState}
+      signalMode={signalMode}
+      onSignalModeChange={setSignalMode}
       selectedSymbol={selectedSymbol}
       uiZoomFactor={uiZoomFactor}
       replayMuted={replayMuted}

@@ -106,13 +106,13 @@ describe('buildEnergyChartDataset', () => {
     const signal = recordedSignal();
     const symbol = signal.symbol;
     market.watchlist = [{ ...market.indices[0], symbol, isIndex: false }];
-    const recordedFusionSignals = [
+    const fusionSignals = [
       signal,
       { ...signal, symbol: '000001.SH' },
       { ...signal, tradeDate: '2026-11-24' },
     ];
     const chart = (target: string) => buildEnergyChartDataset({
-      market, symbol: target, alerts: [], recordedFusionSignals,
+      market, symbol: target, alerts: [], fusionSignals,
     });
     expect(chart(symbol).fusionSignals).toEqual([]);
     market.status.mode = 'REPLAY';

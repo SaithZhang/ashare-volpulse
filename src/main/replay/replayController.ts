@@ -20,6 +20,7 @@ import type {
 } from '../../shared/types';
 import type { AppDatabase } from '../storage/database';
 import { sanitizeMonitorConfig } from '../storage/monitorSettingsStore';
+import { StrategyReplay } from './strategyReplay';
 import {
   DayReplayEngine,
   resolvePrevReplayTradeDate,
@@ -119,6 +120,7 @@ function loadRecordedFusionSignals(db: AppDatabase, tradeDate: string): ReplayFu
  */
 export class InteractiveReplayController {
   private readonly db: AppDatabase;
+  private readonly strategy: StrategyReplay;
   private readonly getLiveMonitorConfig: () => MonitorConfig;
   private readonly onStateUpdate?: (state: ReplaySessionState) => void;
   private readonly timerApi: ReplayTimerApi;
@@ -140,6 +142,7 @@ export class InteractiveReplayController {
 
   constructor(options: InteractiveReplayControllerOptions) {
     this.db = options.database;
+    this.strategy = new StrategyReplay(this.db);
     this.getLiveMonitorConfig = options.getLiveMonitorConfig;
     this.onStateUpdate = options.onStateUpdate;
     this.timerApi = options.timerApi ?? DEFAULT_TIMER_API;
@@ -219,6 +222,7 @@ export class InteractiveReplayController {
     try {
       const liveConfig = this.getLiveMonitorConfig();
       const effectiveParams = this.getEffectiveParams();
+      this.strategy.invalidate([targetDate]);
       this.recomputeFrames(targetDate, effectiveParams, liveConfig);
       this.currentStepIndex = Math.max(0, this.cachedFrames.length - 1);
       this.lastError = null;
@@ -396,6 +400,7 @@ export class InteractiveReplayController {
 
   /** 当调度器在后台新落盘分钟线或竞价快照时按需重算回放缓存（播放中延后至停播时生效，不打断播放） */
   notifyRecordedDataUpdated(updatedDates?: readonly string[]): void {
+    this.strategy.invalidate(updatedDates);
     if (!this.loadedTradeDate) return;
     const loadedDate = this.loadedTradeDate;
     const relevant =
@@ -487,6 +492,7 @@ export class InteractiveReplayController {
 
     const frames = engine.computeAllFrames();
     this.recordedFusionSignals = loadRecordedFusionSignals(this.db, tradeDate);
+    this.strategy.load(tradeDate, liveConfig.fusionStrategy);
     const cumulativeAlertsByStep: AlertDispatchPayload[][] = [];
     const alertCountBySymbolByStep: Array<Record<string, number>> = [];
     let runningAlerts: AlertDispatchPayload[] = [];
@@ -585,6 +591,7 @@ export class InteractiveReplayController {
       isCustomParams,
       marketState: frame ? frame.state : null,
       alerts: this.cumulativeAlertsByStep[stepIndex] ?? [],
+      strategyReplay: frame ? this.strategy.visible(stepIndex) : { signals: [], carried: [], warnings: [] },
       recordedFusionSignals: frame
         ? this.recordedFusionSignals.filter((signal) => signal.minuteIndex + 1 <= stepIndex)
         : [],

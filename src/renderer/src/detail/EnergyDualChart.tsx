@@ -33,7 +33,7 @@ export interface EnergyDualChartProps {
   market: MarketDashboardState | null;
   symbol: string;
   alerts: readonly AlertEventRow[];
-  recordedFusionSignals?: readonly ReplayFusionSignal[];
+  fusionSignals?: readonly ReplayFusionSignal[];
   slopeWindow?: number;
   expandThresholdPct?: number;
   shrinkThresholdPct?: number;
@@ -50,7 +50,7 @@ export function EnergyDualChart({
   market,
   symbol,
   alerts,
-  recordedFusionSignals,
+  fusionSignals,
   slopeWindow,
   expandThresholdPct,
   shrinkThresholdPct,
@@ -66,12 +66,12 @@ export function EnergyDualChart({
         market,
         symbol,
         alerts,
-        recordedFusionSignals,
+        fusionSignals,
         slopeWindow,
         expandThresholdPct,
         shrinkThresholdPct,
       }),
-    [market, symbol, alerts, recordedFusionSignals, slopeWindow, expandThresholdPct, shrinkThresholdPct]
+    [market, symbol, alerts, fusionSignals, slopeWindow, expandThresholdPct, shrinkThresholdPct]
   );
   const datasetRef = useRef(dataset);
   datasetRef.current = dataset;
