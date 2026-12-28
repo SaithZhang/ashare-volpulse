@@ -9,6 +9,10 @@ import {
   type NativeImage,
 } from 'electron';
 import {
+  DEFAULT_FUSION_STRATEGY_CONFIG,
+  isFusionAlertEventType,
+} from '../core/fusionStrategyEngine';
+import {
   DEFAULT_UI_ZOOM_FACTOR,
   stepUiZoomFactor,
 } from '../shared/constants';
@@ -124,7 +128,15 @@ export function broadcastMarketState(
 
 export function handleAlertTriggered(rt: MainRuntimeContainer, event: AlertEventInput): void {
   if (rt.cleanupSuppressAlerts) return;
-  rt.alertDispatcher?.dispatch(event);
+  const dispatched = rt.alertDispatcher?.dispatch(event);
+  if (dispatched && isFusionAlertEventType(event.eventType)) {
+    const popupEnabled =
+      rt.monitorSettingsStore?.load().fusionStrategy?.popupWindowEnabled ??
+      DEFAULT_FUSION_STRATEGY_CONFIG.popupWindowEnabled;
+    if (popupEnabled) {
+      rt.windowManager?.showFusionPopup(dispatched);
+    }
+  }
 }
 
 export function applyAutoLaunchSetting(enabled: boolean): boolean {
@@ -198,6 +210,7 @@ export function applyMonitorConfigToScheduler(
   });
   rt.scheduler.updateMarketThresholds(config.marketThresholds);
   rt.scheduler.updateIndexThresholds(config.indexThresholds);
+  rt.scheduler.updateFusionStrategy(config.fusionStrategy);
 }
 
 export function sanitizeErrorText(rt: MainRuntimeContainer, text: string | null): string | null {

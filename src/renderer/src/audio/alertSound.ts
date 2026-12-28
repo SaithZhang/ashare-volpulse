@@ -1,10 +1,16 @@
+import { isFusionAlertEventType } from '../../../core/fusionStrategyEngine';
 import {
   isThresholdAlertEventType,
   resolveThresholdAlertTone,
 } from '../../../core/thresholdAlertEngine';
 import type { AlertDirection, AlertDispatchPayload } from '../../../shared/types';
 
-export type AlertSoundPattern = AlertDirection | 'THRESHOLD_UP' | 'THRESHOLD_DOWN';
+export type AlertSoundPattern =
+  | AlertDirection
+  | 'THRESHOLD_UP'
+  | 'THRESHOLD_DOWN'
+  | 'FUSION_BUY'
+  | 'FUSION_SELL';
 
 export type AlertSoundTarget =
   | AlertSoundPattern
@@ -33,11 +39,13 @@ interface ToneStep {
 }
 
 /**
- * 急放 / 急缩 / 阈值提醒区分音色设计：
+ * 急放 / 急缩 / 阈值提醒 / Fusion 做 T 区分音色设计：
  * - SURGE（急放）：上行明快三连脉冲（D5 → A5 → D6），快速上升感
  * - SHRINK（急缩）：下行沉稳双音（A4 → D4），低沉收敛感
  * - THRESHOLD_UP（里程碑 / 预测高于 / 价格上破 / 涨幅达到）：清脆钟声双音（C6 → E6）
  * - THRESHOLD_DOWN（预测低于 / 价格下破 / 跌幅达到）：沉稳提醒双音（F4 → C4）
+ * - FUSION_BUY（做T买入）：清脆四音上行提示（E5 → G#5 → B5 → E6）
+ * - FUSION_SELL（做T卖出）：醒目双下行提示（A5 → E5 → C5）
  */
 export const ALERT_TONE_PATTERNS: Record<AlertSoundPattern, readonly ToneStep[]> = {
   SURGE: [
@@ -57,12 +65,26 @@ export const ALERT_TONE_PATTERNS: Record<AlertSoundPattern, readonly ToneStep[]>
     { frequency: 349.23, startOffsetSec: 0, durationSec: 0.11, type: 'triangle', peakGain: 0.15 },
     { frequency: 261.63, startOffsetSec: 0.13, durationSec: 0.21, type: 'triangle', peakGain: 0.16 },
   ],
+  FUSION_BUY: [
+    { frequency: 659.25, startOffsetSec: 0, durationSec: 0.08, type: 'triangle', peakGain: 0.18 },
+    { frequency: 830.61, startOffsetSec: 0.09, durationSec: 0.08, type: 'triangle', peakGain: 0.19 },
+    { frequency: 987.77, startOffsetSec: 0.18, durationSec: 0.08, type: 'sine', peakGain: 0.2 },
+    { frequency: 1318.51, startOffsetSec: 0.27, durationSec: 0.18, type: 'sine', peakGain: 0.22 },
+  ],
+  FUSION_SELL: [
+    { frequency: 880.0, startOffsetSec: 0, durationSec: 0.1, type: 'triangle', peakGain: 0.18 },
+    { frequency: 659.25, startOffsetSec: 0.12, durationSec: 0.1, type: 'triangle', peakGain: 0.18 },
+    { frequency: 523.25, startOffsetSec: 0.24, durationSec: 0.22, type: 'sine', peakGain: 0.2 },
+  ],
 };
 
 /** 将多态告警事件或音色标识解析为播放模式 */
 export function resolveAlertSoundPattern(target: AlertSoundTarget): AlertSoundPattern {
   if (typeof target === 'string') {
     return target;
+  }
+  if (isFusionAlertEventType(target.eventType)) {
+    return target.eventType;
   }
   if (isThresholdAlertEventType(target.eventType)) {
     const tone = target.thresholdMeta?.tone ?? resolveThresholdAlertTone(target.eventType);

@@ -11,6 +11,7 @@ import { UpdateBanner } from './UpdateBanner';
 import { ApiKeySection } from './settings/ApiKeySection';
 import { AppUpdateSection } from './settings/AppUpdateSection';
 import { DesktopShellSection } from './settings/DesktopShellSection';
+import { FusionStrategySection } from './settings/FusionStrategySection';
 import { IndexDisplaySection } from './settings/IndexDisplaySection';
 import {
   MonitorParamsSection,
@@ -457,13 +458,20 @@ export function SettingsPanel({
           )}
 
           {effectiveSubPage === 'thresholds' && (
-            <ThresholdRulesSection
-              monitorConfig={effectiveConfig}
-              savingMonitor={savingMonitor}
-              onSaveThresholdRules={applyThresholdPatch}
-              draft={thresholdDraft}
-              onDraftChange={handleThresholdDraftChange}
-            />
+            <>
+              <ThresholdRulesSection
+                monitorConfig={effectiveConfig}
+                savingMonitor={savingMonitor}
+                onSaveThresholdRules={applyThresholdPatch}
+                draft={thresholdDraft}
+                onDraftChange={handleThresholdDraftChange}
+              />
+              <FusionStrategySection
+                monitorConfig={effectiveConfig}
+                savingMonitor={savingMonitor}
+                onApplyMonitorPatch={applyMonitorPatch}
+              />
+            </>
           )}
 
           {effectiveSubPage === 'desktop' && (

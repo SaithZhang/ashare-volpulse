@@ -283,6 +283,7 @@ async function initServices(): Promise<void> {
       alertConfig,
       marketThresholds: initialMonitorConfig.marketThresholds,
       indexThresholds: initialMonitorConfig.indexThresholds,
+      fusionStrategy: initialMonitorConfig.fusionStrategy,
       onStateUpdate: (state) => broadcastMarketState(runtime, state),
       onAlertTriggered: (event) => handleAlertTriggered(runtime, event),
       onRecordedDataUpdated: (dates) => {

@@ -34,7 +34,23 @@ import type { MarketPhase } from './tradingClock';
 
 export type ThresholdRuleState = 'UNSEEN' | 'ARMED' | 'SATISFIED' | 'TRIGGERED';
 
-export type ThresholdAlertCategory = 'VOLUME_SLOPE' | 'MILESTONE' | 'PREDICT' | 'PRICE' | 'CHANGE_PCT';
+export type ThresholdAlertCategory =
+  | 'VOLUME_SLOPE'
+  | 'MILESTONE'
+  | 'PREDICT'
+  | 'PRICE'
+  | 'CHANGE_PCT'
+  | 'FUSION';
+
+const THRESHOLD_ALERT_EVENT_TYPE_SET: ReadonlySet<string> = new Set<ThresholdAlertRuleType>([
+  'MARKET_MILESTONE',
+  'MARKET_PREDICT_ABOVE',
+  'MARKET_PREDICT_BELOW',
+  'PRICE_ABOVE',
+  'PRICE_BELOW',
+  'CHANGE_PCT_ABOVE',
+  'CHANGE_PCT_BELOW',
+]);
 
 export interface ThresholdMarketObservation {
   /** 两市双边实时快照是否对齐有效（不依赖昨日基线、不受 calendarDegraded 阻断） */
@@ -99,11 +115,11 @@ export function buildThresholdRuleKey(
   return `${normalizedSymbol}:${ruleType}:${formatRuleKeyNumber(thresholdDisplayValue, maxDecimals)}`;
 }
 
-/** 判断告警事件是否属于阈值提醒 */
+/** 判断告警事件是否属于阈值提醒（显式白名单，避免误吞 FUSION_BUY/FUSION_SELL 等扩展类型） */
 export function isThresholdAlertEventType(
   eventType: AlertEventType | null | undefined
 ): eventType is ThresholdAlertRuleType {
-  return Boolean(eventType && eventType !== 'VOLUME_SLOPE');
+  return Boolean(eventType && THRESHOLD_ALERT_EVENT_TYPE_SET.has(eventType));
 }
 
 /** 解析任意告警事件的视觉方向（用于 HUD 呼吸高亮与徽章色调） */
@@ -137,6 +153,9 @@ export function getAlertEventCategory(
     case 'CHANGE_PCT_ABOVE':
     case 'CHANGE_PCT_BELOW':
       return 'CHANGE_PCT';
+    case 'FUSION_BUY':
+    case 'FUSION_SELL':
+      return 'FUSION';
     case 'VOLUME_SLOPE':
     default:
       return 'VOLUME_SLOPE';

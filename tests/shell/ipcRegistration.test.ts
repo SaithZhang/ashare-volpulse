@@ -14,6 +14,7 @@ const PUSH_ONLY_CHANNELS = new Set<string>([
   IPC_CHANNELS.SHELL_UI_ZOOM_TOAST,
   IPC_CHANNELS.REPLAY_STATE_UPDATED,
   IPC_CHANNELS.UPDATE_STATE_UPDATED,
+  IPC_CHANNELS.FUSION_POPUP_UPDATED,
 ]);
 
 type RegisteredHandler = (event: unknown, ...args: unknown[]) => unknown;

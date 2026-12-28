@@ -1,6 +1,12 @@
 import { Notification } from 'electron';
 import { extractAlertBaselineTag } from '../../core/baselineEngine';
 import {
+  formatFusionPrice,
+  getFusionExitReasonLabel,
+  getFusionSignalTitle,
+  isFusionAlertEventType,
+} from '../../core/fusionStrategyEngine';
+import {
   getThresholdCategoryLabel,
   getThresholdRuleActionLabel,
   isThresholdAlertEventType,
@@ -55,6 +61,43 @@ export function buildAlertNotification(
   isSimulated: boolean
 ): Omit<NativeNotificationRequest, 'silent'> {
   const simSuffix = isSimulated ? '（测试演练，非实盘信号）' : '';
+
+  if (isFusionAlertEventType(event.eventType)) {
+    const isBuy = event.eventType === 'FUSION_BUY';
+    const meta = event.fusionMeta;
+    const isRev = meta?.tradeSide === 'REV';
+    const isEntry =
+      typeof meta?.isEntry === 'boolean' ? meta.isEntry : isRev ? !isBuy : isBuy;
+    const icon = isRev ? (isEntry ? '🟠 ' : '🔵 ') : isBuy ? '🔴 ' : '🟢 ';
+    const prefix = isSimulated ? '【模拟测试】' : icon;
+    const signalTitle = getFusionSignalTitle(meta, event.eventType);
+    const title = `${prefix}${signalTitle}触发 · ${event.name}`;
+    if (meta) {
+      const priceText = formatFusionPrice(meta.triggerPrice, event.symbol);
+      const vwapText = meta.vwap !== null ? `均价 ${formatFusionPrice(meta.vwap, event.symbol)}` : '';
+      const rollText = meta.etfRoll5 !== null ? `量比 ${meta.etfRoll5.toFixed(2)}x` : '';
+      const extraText = isEntry
+        ? meta.stopLossPrice !== null
+          ? `${isRev ? '防卖飞止损' : '止损'} ${formatFusionPrice(meta.stopLossPrice, event.symbol)}`
+          : ''
+        : `${getFusionExitReasonLabel(meta.exitReason)}${
+            meta.unrealizedPct !== null
+              ? ` · ${isRev ? '反T差价' : '浮盈'} ${formatSignedPct(meta.unrealizedPct, 2)}`
+              : ''
+          }`;
+      const bodyParts = [`触发价 ${priceText}`, vwapText, rollText, extraText].filter(Boolean);
+      return {
+        title,
+        body: `${bodyParts.join(' · ')}${simSuffix}`,
+        symbol: event.symbol,
+      };
+    }
+    return {
+      title,
+      body: `${event.message}${simSuffix}`,
+      symbol: event.symbol,
+    };
+  }
 
   if (isThresholdAlertEventType(event.eventType)) {
     const ruleType = event.eventType;

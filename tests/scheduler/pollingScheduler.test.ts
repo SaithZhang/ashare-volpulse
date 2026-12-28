@@ -191,6 +191,7 @@ describe('PollingScheduler', () => {
       nowFn: () => nowMs,
       sleepFn: async () => {},
       backfillDelayMs: 0,
+      fusionStrategy: { enabled: false },
       onStateUpdate: (s) => pushedStates.push(s),
     });
 
@@ -1446,6 +1447,7 @@ describe('PollingScheduler', () => {
         nowFn: () => nowMs,
         sleepFn: async () => {},
         backfillDelayMs: 0,
+        fusionStrategy: { enabled: false },
       });
 
       // 1. 默认状态仅展示上、深、双创，且不采集未开启的可选扩展指数
@@ -1577,6 +1579,7 @@ describe('PollingScheduler', () => {
         nowFn: () => nowMs,
         sleepFn: async () => {},
         backfillDelayMs: 0,
+        fusionStrategy: { enabled: false },
       });
 
       // 1. 盘后 17:04 首次启动：虽然库里已有 240 根，但未完成盘后终态校正 → 自动自愈补齐 15:00 尾盘竞价
@@ -1599,6 +1602,7 @@ describe('PollingScheduler', () => {
         nowFn: () => nowMs,
         sleepFn: async () => {},
         backfillDelayMs: 0,
+        fusionStrategy: { enabled: false },
       });
       await scheduler2.tickOnce();
       expect(intradayFetchSpy).not.toHaveBeenCalled();
@@ -1701,6 +1705,7 @@ describe('PollingScheduler', () => {
         nowFn: () => nowMs,
         sleepFn: async () => {},
         backfillDelayMs: 0,
+        fusionStrategy: { enabled: false },
       });
 
       // 14:59:57 启动

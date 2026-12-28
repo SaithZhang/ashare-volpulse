@@ -83,6 +83,11 @@ export function sanitizeWatchlistThresholds(
     }
   }
 
+  // 保留单股 Fusion 做 T 实时监控开关（仅当显式为 boolean 时落库，缺省视为 true）
+  if (typeof raw.fusionEnabled === 'boolean') {
+    out.fusionEnabled = raw.fusionEnabled;
+  }
+
   return Object.keys(out).length > 0 ? out : null;
 }
 
@@ -151,6 +156,25 @@ export function parseWatchlistThresholdRules(
     return sanitizeSymbolThresholdRules(parsed as WatchlistThresholdOverride);
   } catch {
     return null;
+  }
+}
+
+/**
+ * 解析单只自选股是否启用 Fusion 做 T 实时监控（缺省为 true）。
+ */
+export function parseWatchlistFusionEnabled(
+  item: Pick<WatchlistItemRow, 'customThresholdsJson'>
+): boolean {
+  if (!item.customThresholdsJson) return true;
+  try {
+    const parsed = JSON.parse(item.customThresholdsJson) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return true;
+    }
+    const flag = (parsed as WatchlistThresholdOverride).fusionEnabled;
+    return typeof flag === 'boolean' ? flag : true;
+  } catch {
+    return true;
   }
 }
 

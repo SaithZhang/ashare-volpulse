@@ -4,6 +4,7 @@ import {
   buildThresholdRuleKey,
   getAlertEventCategory,
   getThresholdCategoryLabel,
+  isThresholdAlertEventType,
   resolveThresholdAlertTone,
 } from '../../src/core/thresholdAlertEngine';
 import { YI_IN_CNY } from '../../src/shared/constants';
@@ -624,6 +625,11 @@ describe('ThresholdAlertEngine', () => {
     expect(getAlertEventCategory('PRICE_BELOW')).toBe('PRICE');
     expect(getAlertEventCategory('CHANGE_PCT_ABOVE')).toBe('CHANGE_PCT');
     expect(getAlertEventCategory('VOLUME_SLOPE')).toBe('VOLUME_SLOPE');
+    expect(getAlertEventCategory('FUSION_BUY')).toBe('FUSION');
+    expect(getAlertEventCategory('FUSION_SELL')).toBe('FUSION');
+    expect(isThresholdAlertEventType('PRICE_ABOVE')).toBe(true);
+    expect(isThresholdAlertEventType('FUSION_BUY')).toBe(false);
+    expect(isThresholdAlertEventType('FUSION_SELL')).toBe(false);
     expect(getThresholdCategoryLabel('MARKET_MILESTONE')).toBe('里程碑');
     expect(getThresholdCategoryLabel('MARKET_PREDICT_BELOW')).toBe('预测');
     expect(getThresholdCategoryLabel('PRICE_ABOVE')).toBe('价格');

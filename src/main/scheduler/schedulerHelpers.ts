@@ -144,10 +144,18 @@ export function computeWatchlistSignature(items: readonly WatchlistItemRow[]): s
 export function collectMonitoredSymbols(
   enabledOptionalIndices: readonly OptionalIndexSymbol[],
   enabledCoreIndices: readonly CoreIndexSymbol[],
-  watchlistItems: readonly WatchlistItemRow[]
+  watchlistItems: readonly WatchlistItemRow[],
+  extraSymbols: readonly string[] = []
 ): string[] {
   const result: string[] = resolveMonitoredIndexSymbols(enabledOptionalIndices, enabledCoreIndices);
   const seen = new Set<string>(result);
+  for (const raw of extraSymbols) {
+    const sym = raw.trim().toUpperCase();
+    if (sym && !seen.has(sym)) {
+      seen.add(sym);
+      result.push(sym);
+    }
+  }
   for (const item of watchlistItems) {
     const sym = item.symbol.trim().toUpperCase();
     if (sym && !seen.has(sym)) {

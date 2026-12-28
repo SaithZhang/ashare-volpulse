@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { MonitorConfig } from '../../src/shared/types';
+import { DEFAULT_FUSION_STRATEGY_CONFIG } from '../../src/core/fusionStrategyEngine';
 import { AppDatabase } from '../../src/main/storage/database';
 import {
   DEFAULT_MONITOR_CONFIG,
@@ -26,6 +27,17 @@ describe('MonitorSettingsStore', () => {
     const db = createMemoryDb();
     const store = new MonitorSettingsStore(db);
     expect(store.load()).toEqual(DEFAULT_MONITOR_CONFIG);
+  });
+
+  it('旧配置升级后默认关闭做 T，手动开启后重启和修改普通监控参数均保留开关', () => {
+    const db = createMemoryDb();
+    const store = new MonitorSettingsStore(db);
+    expect(store.load().fusionStrategy?.enabled).toBe(false);
+    db.setSetting('monitor.config', { pollingIntervalSec: 6 });
+    expect(store.load().fusionStrategy?.enabled).toBe(false);
+    const enabled = store.update({ fusionStrategy: { ...DEFAULT_FUSION_STRATEGY_CONFIG, enabled: true } });
+    expect(enabled.pollingIntervalSec).toBe(6);
+    expect(new MonitorSettingsStore(db).update({ alertsEnabled: false }).fusionStrategy?.enabled).toBe(true);
   });
 
   it('persists updates across reloads and clamps out-of-range fields safely', () => {
@@ -67,6 +79,7 @@ describe('MonitorSettingsStore', () => {
         predictedBelowYi: null,
       },
       indexThresholds: {},
+      fusionStrategy: DEFAULT_FUSION_STRATEGY_CONFIG,
     });
 
     // 模拟重启重新加载

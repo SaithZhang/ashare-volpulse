@@ -770,4 +770,83 @@ describe('AppDatabase', () => {
     expect(newId2).toBe(89);
     db2.close();
   });
+
+  it('migrates legacy fusion_positions table and persists ETF dual-T mutex/T+1 fields cleanly', () => {
+    const dbPath = createTempDbPath();
+    const legacy = new DatabaseSync(dbPath);
+    legacy.exec(`
+      CREATE TABLE fusion_positions (
+        symbol TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'CLOSED',
+        entry_date TEXT,
+        entry_minute_index INTEGER,
+        entry_price REAL,
+        entry_day_max_price REAL,
+        hold_trading_days INTEGER NOT NULL DEFAULT 0,
+        last_eval_date TEXT,
+        last_eval_minute_index INTEGER,
+        ref_high REAL,
+        seen_pullback INTEGER NOT NULL DEFAULT 0,
+        trough_since_high REAL,
+        in_surge INTEGER NOT NULL DEFAULT 0,
+        surge_start_minute_index INTEGER,
+        surge_max_price REAL,
+        surge_vol_sum REAL NOT NULL DEFAULT 0,
+        surge_vol_count INTEGER NOT NULL DEFAULT 0,
+        seen_above_vwap INTEGER NOT NULL DEFAULT 0,
+        below_vwap_count INTEGER NOT NULL DEFAULT 0,
+        pending_exit_reason TEXT,
+        entries_today_date TEXT,
+        entries_today_count INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
+      INSERT INTO fusion_positions (symbol, name, status, entry_date, entry_price, updated_at)
+      VALUES ('603986.SH', '兆易创新', 'OPEN', '2026-12-25', 88.5, 1798165800000);
+    `);
+    legacy.close();
+
+    const db = new AppDatabase(dbPath);
+    const migrated = db.getFusionPositions();
+    expect(migrated).toHaveLength(1);
+    expect(migrated[0].side).toBe('FWD');
+    expect(migrated[0].availShares).toBe(1);
+    expect(migrated[0].frozenShares).toBe(0);
+    expect(migrated[0].revEntriesTodayCount).toBe(0);
+
+    db.upsertFusionPosition({
+      ...migrated[0],
+      symbol: '588000.SH',
+      name: '科创50ETF',
+      side: 'REV',
+      availShares: 0,
+      frozenShares: 0,
+      settlementDate: '2026-12-25',
+      entryDayMinPrice: 1.01,
+      refLow: 1.01,
+      seenBounce: true,
+      peakSinceLow: 1.02,
+      inDipRetest: true,
+      retestStartMinuteIndex: 45,
+      retestMinPrice: 1.012,
+      retestVolSum: 2.3,
+      retestVolCount: 3,
+      seenBelowVwap: true,
+      aboveVwapCount: 2,
+      revEntriesTodayCount: 1,
+      troughSinceHigh: Number.POSITIVE_INFINITY,
+      updatedAt: 1798165900000,
+    });
+
+    const etfRow = db.getFusionPositions().find((r) => r.symbol === '588000.SH');
+    expect(etfRow?.side).toBe('REV');
+    expect(etfRow?.availShares).toBe(0);
+    expect(etfRow?.settlementDate).toBe('2026-12-25');
+    expect(etfRow?.refLow).toBe(1.01);
+    expect(etfRow?.inDipRetest).toBe(true);
+    expect(etfRow?.retestVolCount).toBe(3);
+    expect(etfRow?.revEntriesTodayCount).toBe(1);
+    expect(etfRow?.troughSinceHigh).toBeNull();
+    db.close();
+  });
 });

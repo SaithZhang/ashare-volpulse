@@ -1,4 +1,5 @@
 import {
+  DEFAULT_FUSION_STRATEGY_CONFIG,
   getMarketPhase,
   getShanghaiParts,
   type AlertRuleConfig,
@@ -9,6 +10,7 @@ import {
 import {
   CORE_INDEX_SYMBOLS,
   DEFAULT_RETENTION_TRADING_DAYS,
+  FUSION_REQUIRED_INDEX_SYMBOLS,
   normalizeEnabledCoreIndices,
   normalizeEnabledOptionalIndices,
   type CoreIndexSymbol,
@@ -17,6 +19,8 @@ import {
 import type {
   AlertEventInput,
   CollectorMode,
+  FusionPositionRow,
+  FusionStrategyConfig,
   ManagedIndexThresholdMap,
   MarketDashboardState,
   MarketThresholdRules,
@@ -56,6 +60,7 @@ export interface PollingSchedulerOptions {
   alertConfig?: Partial<AlertRuleConfig>;
   marketThresholds?: MarketThresholdRules;
   indexThresholds?: ManagedIndexThresholdMap;
+  fusionStrategy?: Partial<FusionStrategyConfig>;
   enabledCoreIndices?: readonly CoreIndexSymbol[];
   enabledOptionalIndices?: readonly OptionalIndexSymbol[];
   /** 仅用于测试注入时钟，默认 Date.now */
@@ -96,6 +101,7 @@ export class PollingScheduler {
 
   private enabledCoreIndices: CoreIndexSymbol[] = [...CORE_INDEX_SYMBOLS];
   private enabledOptionalIndices: OptionalIndexSymbol[] = [];
+  private fusionEnabled = DEFAULT_FUSION_STRATEGY_CONFIG.enabled;
 
   private running = false;
   private stopped = false;
@@ -123,6 +129,7 @@ export class PollingScheduler {
     this.nowFn = options.nowFn ?? (() => Date.now());
     this.onStateUpdate = options.onStateUpdate;
     this.onRecordedDataUpdated = options.onRecordedDataUpdated;
+    this.fusionEnabled = options.fusionStrategy?.enabled ?? DEFAULT_FUSION_STRATEGY_CONFIG.enabled;
 
     const isStopped = (): boolean => this.stopped;
     const markDirtyDate = (tradeDate: string): void => {
@@ -178,6 +185,7 @@ export class PollingScheduler {
       alertConfig: options.alertConfig,
       marketThresholds: options.marketThresholds,
       indexThresholds: options.indexThresholds,
+      fusionStrategy: options.fusionStrategy,
       isStopped,
       onAlertTriggered: options.onAlertTriggered,
     });
@@ -248,6 +256,49 @@ export class PollingScheduler {
   updateIndexThresholds(next: ManagedIndexThresholdMap | null | undefined): void {
     this.stateBuilder.updateIndexThresholds(next);
     this.configRevision += 1;
+  }
+
+  updateFusionStrategy(next: Partial<FusionStrategyConfig> | null | undefined): void {
+    this.stateBuilder.updateFusionStrategy(next);
+    if (typeof next?.enabled === 'boolean') {
+      this.fusionEnabled = next.enabled;
+    }
+    this.configRevision += 1;
+  }
+
+  getFusionPositions(): FusionPositionRow[] {
+    return this.db.getFusionPositions();
+  }
+
+  clearFusionPosition(symbol: string): FusionPositionRow[] {
+    this.stateBuilder.clearFusionPosition(symbol, this.nowFn());
+    this.configRevision += 1;
+    return this.db.getFusionPositions();
+  }
+
+  recordManualFusionEntry(
+    symbol: string,
+    price: number,
+    side?: 'FWD' | 'REV'
+  ): FusionPositionRow[] {
+    const normalized = symbol.trim().toUpperCase();
+    const watchlistItem = this.db
+      .getWatchlist()
+      .find((w) => w.symbol.trim().toUpperCase() === normalized);
+    const snap = this.store.latestSnapshots.get(normalized);
+    const name = snap?.name ?? watchlistItem?.name ?? normalized;
+    const tradeDate =
+      this.displayTradeDate ?? getShanghaiParts(this.nowFn()).dateStr;
+    this.stateBuilder.recordManualFusionEntry({
+      symbol: normalized,
+      name,
+      tradeDate,
+      price,
+      side,
+      nowMs: this.nowFn(),
+    });
+    this.configRevision += 1;
+    return this.db.getFusionPositions();
   }
 
   updateEnabledCoreIndices(next: readonly CoreIndexSymbol[]): void {
@@ -609,7 +660,8 @@ export class PollingScheduler {
     return collectMonitoredSymbols(
       this.enabledOptionalIndices,
       this.enabledCoreIndices,
-      watchlistItems
+      watchlistItems,
+      this.fusionEnabled ? FUSION_REQUIRED_INDEX_SYMBOLS : []
     );
   }
 

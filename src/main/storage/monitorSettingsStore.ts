@@ -1,4 +1,9 @@
 import {
+  DEFAULT_FUSION_STRATEGY_CONFIG,
+  getFusionPresetConfig,
+  sanitizeFusionStrategyConfig,
+} from '../../core/fusionStrategyEngine';
+import {
   ALLOWED_BASELINE_MODES,
   ALLOWED_SLOPE_WINDOWS,
   CORE_INDEX_SYMBOLS,
@@ -44,6 +49,7 @@ export const DEFAULT_MONITOR_CONFIG: MonitorConfig = {
     predictedBelowYi: null,
   },
   indexThresholds: {},
+  fusionStrategy: { ...DEFAULT_FUSION_STRATEGY_CONFIG },
 };
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number, digits = 2): number {
@@ -83,6 +89,17 @@ export function sanitizeMonitorConfig(
   base: MonitorConfig = DEFAULT_MONITOR_CONFIG
 ): MonitorConfig {
   const src = raw ?? {};
+  const baseFusion = base.fusionStrategy ?? DEFAULT_FUSION_STRATEGY_CONFIG;
+  const fusionBase =
+    src.fusionStrategy?.preset && src.fusionStrategy.preset !== baseFusion.preset
+      ? {
+          ...getFusionPresetConfig(src.fusionStrategy.preset),
+          enabled: baseFusion.enabled,
+          popupWindowEnabled: baseFusion.popupWindowEnabled,
+          etfReverseEnabled: baseFusion.etfReverseEnabled,
+        }
+      : baseFusion;
+
   return {
     pollingIntervalSec: Math.round(
       clampNumber(
@@ -139,6 +156,7 @@ export function sanitizeMonitorConfig(
       base.marketThresholds ?? DEFAULT_MARKET_THRESHOLD_RULES
     ),
     indexThresholds: sanitizeIndexThresholdRules(src.indexThresholds, base.indexThresholds ?? {}),
+    fusionStrategy: sanitizeFusionStrategyConfig(src.fusionStrategy, fusionBase),
   };
 }
 

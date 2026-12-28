@@ -7,6 +7,8 @@ import type {
   BossKeyStatus,
   DatabaseRetentionStats,
   DesktopShellState,
+  FusionPositionRow,
+  FusionTradeSide,
   HudMode,
   MarketDashboardState,
   MonitorConfig,
@@ -45,6 +47,13 @@ export const IPC_CHANNELS = {
   ALERT_MARK_READ: 'alert:mark-read',
   ALERT_MARK_ALL_READ: 'alert:mark-all-read',
   ALERT_SIMULATE: 'alert:simulate',
+  FUSION_GET_POSITIONS: 'fusion:get-positions',
+  FUSION_CLEAR_POSITION: 'fusion:clear-position',
+  FUSION_RECORD_MANUAL_ENTRY: 'fusion:record-manual-entry',
+  FUSION_SIMULATE_ALERT: 'fusion:simulate-alert',
+  FUSION_POPUP_UPDATED: 'fusion:popup-updated',
+  FUSION_POPUP_DISMISS: 'fusion:popup-dismiss',
+  FUSION_POPUP_GET_QUEUE: 'fusion:popup-get-queue',
   TICKER_SEARCH: 'ticker:search',
   MONITOR_GET_CONFIG: 'monitor:get-config',
   MONITOR_UPDATE_CONFIG: 'monitor:update-config',
@@ -134,6 +143,20 @@ export interface PreloadApi {
   markAlertRead(id: number): Promise<boolean>;
   markAllAlertsRead(tradeDate?: string): Promise<number>;
   simulateAlert(direction: AlertDirection, symbol?: string): Promise<AlertDispatchPayload>;
+  getFusionPositions(): Promise<FusionPositionRow[]>;
+  clearFusionPosition(symbol: string): Promise<FusionPositionRow[]>;
+  recordManualFusionEntry(
+    symbol: string,
+    price: number,
+    side?: FusionTradeSide
+  ): Promise<FusionPositionRow[]>;
+  simulateFusionAlert(
+    action: 'BUY' | 'SELL',
+    symbol?: string,
+    side?: FusionTradeSide
+  ): Promise<AlertDispatchPayload>;
+  dismissFusionPopup(alertId?: number): Promise<void>;
+  getFusionPopupQueue(): Promise<AlertDispatchPayload[]>;
   getReplayAvailableDates(): Promise<ReplayAvailableDateInfo[]>;
   getReplayState(): Promise<ReplaySessionState>;
   loadReplayDate(tradeDate?: string | null): Promise<ReplaySessionState>;
@@ -158,6 +181,7 @@ export interface PreloadApi {
   dismissLastUpdateError(): Promise<UpdateState>;
   onMarketStateUpdated(listener: (state: MarketDashboardState) => void): () => void;
   onAlertTriggered(listener: (event: AlertDispatchPayload) => void): () => void;
+  onFusionPopupUpdated(listener: (alerts: AlertDispatchPayload[]) => void): () => void;
   onShellStateUpdated(listener: (state: DesktopShellState) => void): () => void;
   onUiZoomToast(listener: (payload: UiZoomToastPayload) => void): () => void;
   onMonitorConfigUpdated(listener: (config: MonitorConfig) => void): () => void;

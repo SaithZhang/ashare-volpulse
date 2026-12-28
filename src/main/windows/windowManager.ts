@@ -9,7 +9,9 @@ import {
   MARKET_TOTAL_SYMBOL,
   clampUiZoomFactor,
 } from '../../shared/constants';
+import { IPC_CHANNELS } from '../../shared/ipc';
 import type {
+  AlertDispatchPayload,
   DesktopShellSettings,
   DetailTab,
   HudMode,
@@ -150,6 +152,9 @@ export class WindowManager {
   private readonly bossVisibility = new BossVisibilityController();
   private hudWindow: BrowserWindow | null = null;
   private detailWindow: BrowserWindow | null = null;
+  private fusionPopupWindow: BrowserWindow | null = null;
+  private fusionPopupReady = false;
+  private fusionPopupQueue: AlertDispatchPayload[] = [];
   private settings: DesktopShellSettings;
   private activeDetailSymbol = MARKET_TOTAL_SYMBOL;
   private activeDetailTab: DetailTab = 'chart';
@@ -381,7 +386,7 @@ export class WindowManager {
     win.setBounds(nextBounds);
   }
 
-  private loadView(win: BrowserWindow, view: 'hud' | 'detail'): void {
+  private loadView(win: BrowserWindow, view: 'hud' | 'detail' | 'fusion-popup'): void {
     if (this.options.rendererDevUrl) {
       const url = new URL(this.options.rendererDevUrl);
       url.searchParams.set('view', view);
@@ -1108,14 +1113,146 @@ export class WindowManager {
     }
   }
 
+  private createOrGetFusionPopupWindow(): BrowserWindow {
+    if (this.fusionPopupWindow && !this.fusionPopupWindow.isDestroyed()) {
+      return this.fusionPopupWindow;
+    }
+
+    const { primaryWorkArea } = this.getDisplayMetrics();
+    const width = 376;
+    const height = 228;
+    const margin = 16;
+    const x = Math.round(primaryWorkArea.x + primaryWorkArea.width - width - margin);
+    const y = Math.round(primaryWorkArea.y + primaryWorkArea.height - height - margin);
+
+    this.fusionPopupReady = false;
+    const win = new BrowserWindow({
+      x,
+      y,
+      width,
+      height,
+      frame: false,
+      transparent: true,
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      skipTaskbar: true,
+      focusable: false,
+      alwaysOnTop: true,
+      show: false,
+      hasShadow: true,
+      backgroundColor: '#00000000',
+      webPreferences: {
+        preload: this.options.preloadPath,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: false,
+        backgroundThrottling: false,
+      },
+    });
+
+    win.setAlwaysOnTop(true, 'screen-saver');
+    if (this.platform === 'darwin' && typeof win.setVisibleOnAllWorkspaces === 'function') {
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    }
+
+    win.on('ready-to-show', () => {
+      this.fusionPopupReady = true;
+      this.flushFusionPopupQueue();
+      if (!win.isDestroyed() && this.fusionPopupQueue.length > 0 && !this.isQuitting) {
+        if (typeof win.showInactive === 'function') {
+          win.showInactive();
+        } else {
+          win.show();
+        }
+      }
+    });
+
+    win.on('closed', () => {
+      if (this.fusionPopupWindow === win) {
+        this.fusionPopupWindow = null;
+        this.fusionPopupReady = false;
+      }
+    });
+
+    this.fusionPopupWindow = win;
+    this.loadView(win, 'fusion-popup');
+    return win;
+  }
+
+  private flushFusionPopupQueue(): void {
+    const win = this.fusionPopupWindow;
+    if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
+    win.webContents.send(IPC_CHANNELS.FUSION_POPUP_UPDATED, [...this.fusionPopupQueue]);
+  }
+
+  /**
+   * 立即弹出独立置顶做 T 提醒窗（使用 showInactive() + focusable: false，绝不抢走下单/看盘键盘焦点）。
+   * 即使 HUD 被隐藏或收起，触发后也会立刻弹在屏幕右下角工作区。
+   */
+  showFusionPopup(payload: AlertDispatchPayload): void {
+    if (this.isQuitting) return;
+    this.fusionPopupQueue = [
+      payload,
+      ...this.fusionPopupQueue.filter((item) => item.id !== payload.id),
+    ].slice(0, 10);
+
+    const win = this.createOrGetFusionPopupWindow();
+    const { primaryWorkArea } = this.getDisplayMetrics();
+    const width = 376;
+    const height = 228;
+    const margin = 16;
+    const x = Math.round(primaryWorkArea.x + primaryWorkArea.width - width - margin);
+    const y = Math.round(primaryWorkArea.y + primaryWorkArea.height - height - margin);
+    win.setBounds({ x, y, width, height });
+    win.setAlwaysOnTop(true, 'screen-saver');
+
+    if (this.fusionPopupReady) {
+      this.flushFusionPopupQueue();
+      if (typeof win.showInactive === 'function') {
+        win.showInactive();
+      } else {
+        win.show();
+      }
+    }
+  }
+
+  getFusionPopupQueue(): AlertDispatchPayload[] {
+    return [...this.fusionPopupQueue];
+  }
+
+  /** 关闭或移除指定 Fusion 做 T 弹窗提醒；队列清空后自动隐藏弹窗 */
+  dismissFusionPopup(alertId?: number): void {
+    if (typeof alertId === 'number') {
+      this.fusionPopupQueue = this.fusionPopupQueue.filter((item) => item.id !== alertId);
+    } else {
+      this.fusionPopupQueue = [];
+    }
+    this.flushFusionPopupQueue();
+    if (
+      this.fusionPopupQueue.length === 0 &&
+      this.fusionPopupWindow &&
+      !this.fusionPopupWindow.isDestroyed()
+    ) {
+      this.fusionPopupWindow.hide();
+    }
+  }
+
   destroyAll(): void {
     this.prepareForQuit();
+    if (this.fusionPopupWindow && !this.fusionPopupWindow.isDestroyed()) {
+      this.fusionPopupWindow.destroy();
+    }
     if (this.detailWindow && !this.detailWindow.isDestroyed()) {
       this.detailWindow.destroy();
     }
     if (this.hudWindow && !this.hudWindow.isDestroyed()) {
       this.hudWindow.destroy();
     }
+    this.fusionPopupWindow = null;
+    this.fusionPopupReady = false;
+    this.fusionPopupQueue = [];
     this.detailWindow = null;
     this.hudWindow = null;
     this.hudReady = false;

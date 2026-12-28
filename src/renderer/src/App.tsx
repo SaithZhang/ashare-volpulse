@@ -1,13 +1,19 @@
 import './styles/theme.css';
 import { DetailView } from './detail/DetailView';
 import { HudView } from './hud/HudView';
+import { FusionPopupView } from './popup/FusionPopupView';
 
-function resolveCurrentView(): 'hud' | 'detail' {
+function resolveCurrentView(): 'hud' | 'detail' | 'fusion-popup' {
   const params = new URLSearchParams(window.location.search);
-  return params.get('view') === 'detail' ? 'detail' : 'hud';
+  const view = params.get('view');
+  if (view === 'detail') return 'detail';
+  if (view === 'fusion-popup') return 'fusion-popup';
+  return 'hud';
 }
 
 export function App() {
   const view = resolveCurrentView();
-  return view === 'detail' ? <DetailView /> : <HudView />;
+  if (view === 'detail') return <DetailView />;
+  if (view === 'fusion-popup') return <FusionPopupView />;
+  return <HudView />;
 }

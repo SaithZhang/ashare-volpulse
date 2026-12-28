@@ -1,5 +1,11 @@
 import { useState } from 'react';
 import {
+  formatFusionPrice,
+  getFusionExitReasonLabel,
+  getFusionSignalTitle,
+  isFusionAlertEventType,
+} from '../../../core/fusionStrategyEngine';
+import {
   formatCnyAsYiText,
   formatThresholdPrice,
   getAlertEventCategory,
@@ -18,6 +24,7 @@ export type AlertReadFilter = 'ALL' | 'UNREAD' | 'READ';
 
 export type AlertTypeFilter =
   | 'ALL'
+  | 'FUSION'
   | 'SURGE'
   | 'SHRINK'
   | 'MILESTONE'
@@ -151,6 +158,7 @@ export function AlertsPanel({
             {(
               [
                 ['ALL', '全部类型'],
+                ['FUSION', '做T信号'],
                 ['SURGE', '急放'],
                 ['SHRINK', '急缩'],
                 ['MILESTONE', '里程碑'],
@@ -227,6 +235,88 @@ export function AlertsPanel({
           {filtered.map((item) => {
             const isReplay = item.message.startsWith(REPLAY_ALERT_PREFIX);
             const isSim = item.message.startsWith(SIMULATED_ALERT_PREFIX);
+
+            if (isFusionAlertEventType(item.eventType)) {
+              const isBuy = item.eventType === 'FUSION_BUY';
+              const meta = item.fusionMeta ?? null;
+              const isRev = meta?.tradeSide === 'REV';
+              const isEntry =
+                typeof meta?.isEntry === 'boolean' ? meta.isEntry : isRev ? !isBuy : isBuy;
+              const badgeTitle = getFusionSignalTitle(meta, item.eventType);
+              return (
+                <div
+                  key={item.id}
+                  className={`alert-row clickable ${isBuy ? 'surge' : 'shrink'} ${item.isRead ? 'read' : 'unread'}`}
+                  onClick={() => {
+                    if (!item.isRead) {
+                      onMarkRead(item.id);
+                    }
+                    onJumpToChart(item.symbol);
+                  }}
+                  title={`点击定位 ${item.name} (${item.symbol}) 分时对比图`}
+                >
+                  <div className="alert-row-head">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                      {!item.isRead && <span className="unread-dot" aria-label="未读" />}
+                      <span className={`badge ${isBuy ? 'badge-up' : 'badge-down'}`}>
+                        {badgeTitle}
+                      </span>
+                      {meta?.exitReason && (
+                        <span className="badge badge-compact badge-muted">
+                          {getFusionExitReasonLabel(meta.exitReason)}
+                        </span>
+                      )}
+                      {meta?.limitBlocked && (
+                        <span className="badge badge-compact badge-warn">
+                          {isBuy ? '涨停顺延' : '跌停顺延'}
+                        </span>
+                      )}
+                      <span
+                        className={`badge badge-compact ${item.isRead ? 'badge-muted' : 'badge-unread'}`}
+                      >
+                        {item.isRead ? '已读' : '未读'}
+                      </span>
+                      {isSim && <span className="badge badge-warn">模拟测试</span>}
+                      <strong className="alert-row-title">
+                        {item.name} ({item.symbol})
+                      </strong>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      {!item.isRead && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          title="仅标记此条为已读"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onMarkRead(item.id);
+                          }}
+                        >
+                          标为已读
+                        </button>
+                      )}
+                      <span className="alert-row-meta">
+                        {item.tradeDate} {formatClockTime(item.createdAt)} · 点击看图 →
+                      </span>
+                    </div>
+                  </div>
+                  {meta && (
+                    <div className="alert-row-meta">
+                      触发价 {formatFusionPrice(meta.triggerPrice, item.symbol)}
+                      {meta.vwap !== null ? ` · 均价 ${formatFusionPrice(meta.vwap, item.symbol)}` : ''}
+                      {meta.etfRoll5 !== null ? ` · 5m量比 ${meta.etfRoll5.toFixed(2)}x` : ''}
+                      {isEntry && meta.stopLossPrice !== null
+                        ? ` · ${isRev ? '防卖飞止损' : '止损'} ${formatFusionPrice(meta.stopLossPrice, item.symbol)}`
+                        : ''}
+                      {!isEntry && meta.unrealizedPct !== null
+                        ? ` · ${isRev ? '反T差价' : '浮盈'} ${formatSignedPct(meta.unrealizedPct, 2)}`
+                        : ''}
+                    </div>
+                  )}
+                  <div className="alert-row-message">{item.message}</div>
+                </div>
+              );
+            }
 
             if (isThresholdAlertEventType(item.eventType)) {
               const ruleType = item.eventType;

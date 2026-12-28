@@ -168,4 +168,34 @@ describe('alertSound (Web Audio)', () => {
     expect(await playAlertSound('THRESHOLD_UP', true)).toBe(false);
     expect(oscillators).toHaveLength(0);
   });
+
+  it('resolves and plays distinct FUSION_BUY and FUSION_SELL alert tones', async () => {
+    const { oscillators } = installFakeAudioContext('running');
+
+    expect(
+      resolveAlertSoundPattern({ eventType: 'FUSION_BUY', direction: null, thresholdMeta: null })
+    ).toBe('FUSION_BUY');
+    expect(
+      resolveAlertSoundPattern({ eventType: 'FUSION_SELL', direction: null, thresholdMeta: null })
+    ).toBe('FUSION_SELL');
+
+    const buyOk = await playAlertSound(
+      { eventType: 'FUSION_BUY', direction: null, thresholdMeta: null },
+      false
+    );
+    expect(buyOk).toBe(true);
+    expect(oscillators.map((o) => o.frequencies[0])).toEqual(
+      ALERT_TONE_PATTERNS.FUSION_BUY.map((s) => s.frequency)
+    );
+
+    oscillators.length = 0;
+    const sellOk = await playAlertSound(
+      { eventType: 'FUSION_SELL', direction: null, thresholdMeta: null },
+      false
+    );
+    expect(sellOk).toBe(true);
+    expect(oscillators.map((o) => o.frequencies[0])).toEqual(
+      ALERT_TONE_PATTERNS.FUSION_SELL.map((s) => s.frequency)
+    );
+  });
 });

@@ -346,4 +346,179 @@ describe('AlertDispatcher', () => {
       ])
     );
   });
+
+  it('formats FUSION_BUY and FUSION_SELL notifications and persists fusionMeta safely', () => {
+    const db = createMemoryDb();
+    const notifications: NativeNotificationRequest[] = [];
+    const broadcasts: AlertDispatchPayload[] = [];
+
+    const dispatcher = new AlertDispatcher({
+      database: db,
+      isMuted: () => false,
+      broadcastAlert: (p) => broadcasts.push(p),
+      sendNativeNotification: (req) => notifications.push(req),
+      allowSimulation: false,
+    });
+
+    const buyPayload = dispatcher.dispatch({
+      symbol: '588170.SH',
+      name: '科创半导体ETF',
+      tradeDate: '2026-12-25',
+      minuteIndex: 30,
+      eventType: 'FUSION_BUY',
+      direction: null,
+      slope: null,
+      windowMultiple: null,
+      cumRatio: null,
+      ruleKey: 'FUSION:588170.SH:BUY:2026-12-25:E1',
+      fusionMeta: {
+        action: 'BUY',
+        preset: 'high_avg_ref',
+        triggerPrice: 1.006,
+        vwap: 1.0,
+        etfRoll5: 1.92,
+        mktProjJumpYi5: 120,
+        spreadPct: 0.4,
+        exitReason: null,
+        entryPrice: 1.006,
+        unrealizedPct: 0,
+        stopLossPrice: 0.986,
+        limitBlocked: false,
+        ruleSummary: '缩转放(0.50→1.92x) + 站上均价线',
+        invalidation: '跌破 0.986（-2%）硬止损',
+      },
+      message: '买入触发 1.006',
+      createdAt: 1798165800000,
+    });
+
+    const sellPayload = dispatcher.dispatch({
+      symbol: '588170.SH',
+      name: '科创半导体ETF',
+      tradeDate: '2026-12-25',
+      minuteIndex: 86,
+      eventType: 'FUSION_SELL',
+      direction: null,
+      slope: null,
+      windowMultiple: null,
+      cumRatio: null,
+      ruleKey: 'FUSION:588170.SH:SELL:2026-12-25:STOP_LOSS:2026-12-25',
+      fusionMeta: {
+        action: 'SELL',
+        preset: 'high_avg_ref',
+        triggerPrice: 0.985,
+        vwap: 0.998,
+        etfRoll5: 1.1,
+        mktProjJumpYi5: -30,
+        spreadPct: -0.2,
+        exitReason: 'STOP_LOSS',
+        entryPrice: 1.006,
+        unrealizedPct: -2.09,
+        stopLossPrice: 0.986,
+        limitBlocked: false,
+        ruleSummary: '硬止损(-2%)',
+        invalidation: '平仓后等待下次合格信号',
+      },
+      message: '硬止损(-2%) 触发 0.985',
+      createdAt: 1798169160000,
+    });
+
+    expect(buyPayload.eventType).toBe('FUSION_BUY');
+    expect(sellPayload.eventType).toBe('FUSION_SELL');
+    expect(notifications[0].title).toContain('做T买入');
+    expect(notifications[0].title).toContain('科创半导体ETF');
+    expect(notifications[0].body).toContain('1.006');
+    expect(notifications[1].title).toContain('做T卖出');
+    expect(notifications[1].title).toContain('科创半导体ETF');
+    expect(notifications[1].body).toContain('0.985');
+    expect(broadcasts).toHaveLength(2);
+
+    const rows = db.getAlertEvents('2026-12-25', 10);
+    expect(rows.find((r) => r.eventType === 'FUSION_BUY')?.fusionMeta?.stopLossPrice).toBe(0.986);
+    expect(rows.find((r) => r.eventType === 'FUSION_SELL')?.fusionMeta?.exitReason).toBe('STOP_LOSS');
+  });
+
+  it('formats ETF reverse-T open/buyback notifications distinctly from stock forward-T', () => {
+    const db = createMemoryDb();
+    const notifications: NativeNotificationRequest[] = [];
+    const dispatcher = new AlertDispatcher({
+      database: db,
+      isMuted: () => false,
+      broadcastAlert: vi.fn(),
+      sendNativeNotification: (req) => notifications.push(req),
+      allowSimulation: false,
+    });
+
+    dispatcher.dispatch({
+      symbol: '588000.SH',
+      name: '科创50ETF',
+      tradeDate: '2026-12-25',
+      minuteIndex: 30,
+      eventType: 'FUSION_SELL',
+      direction: null,
+      slope: null,
+      windowMultiple: null,
+      cumRatio: null,
+      ruleKey: 'FUSION:588000.SH:REV_SELL:2026-12-25:E1',
+      fusionMeta: {
+        action: 'SELL',
+        preset: 'high_avg_ref',
+        strategyId: 'etf_dual_t_mutex',
+        tradeSide: 'REV',
+        isEntry: true,
+        triggerPrice: 1.125,
+        vwap: 1.131,
+        etfRoll5: 1.68,
+        mktProjJumpYi5: -160,
+        spreadPct: -0.32,
+        exitReason: null,
+        entryPrice: 1.125,
+        unrealizedPct: 0,
+        stopLossPrice: 1.148,
+        limitBlocked: false,
+        ruleSummary: '放量砸盘',
+        invalidation: '涨破 1.148 防卖飞',
+      },
+      message: 'ETF反T卖开 1.125',
+      createdAt: 1798165800000,
+    });
+
+    dispatcher.dispatch({
+      symbol: '588000.SH',
+      name: '科创50ETF',
+      tradeDate: '2026-12-25',
+      minuteIndex: 90,
+      eventType: 'FUSION_BUY',
+      direction: null,
+      slope: null,
+      windowMultiple: null,
+      cumRatio: null,
+      ruleKey: 'FUSION:588000.SH:REV_BUY:2026-12-25:REV_T1_NO_NEW_LOW:2026-12-25',
+      fusionMeta: {
+        action: 'BUY',
+        preset: 'high_avg_ref',
+        strategyId: 'etf_dual_t_mutex',
+        tradeSide: 'REV',
+        isEntry: false,
+        triggerPrice: 1.105,
+        vwap: 1.12,
+        etfRoll5: 0.85,
+        mktProjJumpYi5: 60,
+        spreadPct: 0.2,
+        exitReason: 'REV_T1_NO_NEW_LOW',
+        entryPrice: 1.125,
+        unrealizedPct: 1.78,
+        stopLossPrice: 1.148,
+        limitBlocked: false,
+        ruleSummary: '二次回踩缩量未新低',
+        invalidation: 'T+1冻结',
+      },
+      message: 'ETF反T买回 1.105',
+      createdAt: 1798169400000,
+    });
+
+    expect(notifications[0].title).toContain('ETF反T卖开触发');
+    expect(notifications[0].body).toContain('防卖飞止损 1.148');
+    expect(notifications[1].title).toContain('ETF反T买回触发');
+    expect(notifications[1].body).toContain('反T差价 +1.78%');
+  });
 });

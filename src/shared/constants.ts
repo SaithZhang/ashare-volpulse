@@ -407,6 +407,12 @@ export type ReplaySpeedMultiplier = (typeof REPLAY_SPEED_MULTIPLIERS)[number];
 export const DEFAULT_REPLAY_SPEED: ReplaySpeedMultiplier = 2;
 export const REPLAY_BASE_STEP_MS = 240;
 
+/** 融合做 T 策略 RL2 黄白剪刀差代理（中证1000 - 上证50）底层必采指数 */
+export const FUSION_REQUIRED_INDEX_SYMBOLS = ['000016.SH', '000852.SH'] as const;
+
+/** 融合做 T 置顶提醒弹窗默认停留时长（毫秒，悬停暂停倒计时） */
+export const DEFAULT_FUSION_POPUP_DURATION_MS = 25_000;
+
 /** 比较两份回放监控参数是否完全一致 */
 export function areReplayParamsEqual(
   a: ReplayMonitorParams,

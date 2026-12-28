@@ -5,3 +5,4 @@ export * from './alertEngine';
 export * from './thresholdAlertEngine';
 export * from './volumePriceQuadrant';
 export * from './baselineEngine';
+export * from './fusionStrategyEngine';

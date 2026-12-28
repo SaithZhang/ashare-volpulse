@@ -2,6 +2,26 @@
 
 本文件记录 `ashare-volpulse` 的主要变更历史。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.4.0] - 2026-12-27
+
+### Added
+- **ETF 双 T 互斥实时策略（`etf_dual_t_mutex`）与标的自动分流**：
+  - 按标的类别严格自动分流：**场内 ETF**（`50/51/52/56/58xxxx.SH`、`15/16/18xxxx.SZ`）自动运行 `etf_dual_t_mutex`（正 T + 反 T 单户 1 份底仓 + 1 份现金 `T+1` 互斥联合）；**A 股个股**仅运行 `fusion_high_avg_ref`（纯正 T，严禁触发反 T 卖开）；指数跳过做 T 评估。
+  - 桌面端保留近 3 分钟贴均价线的过滤条件，回测对照时需加 `--prox3`。参见 [`docs/etf-dual-t-mutex-strategy.md`](docs/etf-dual-t-mutex-strategy.md) 与 [`scripts/etf_dual_t_mutex.py`](scripts/etf_dual_t_mutex.py)：反 T 端支持放量砸破均价线卖开、大盘预测增量 `≤ 0` 亿、黄白交织显著放量拦截（`revRl2BullBlocked`）、`+2%` 逐 tick 防卖飞硬止损、站回均价线宽限确认、二次回踩缩量未新低（`T1`）、午后量能回暖接回（`T3`）、次日 `14:54` 强买（`T+1`）、跌停禁卖开 / 涨停顺延买回。
+  - 单户 `T+1` 可用/冻结交收状态机：同日任一方向平仓后可用份额归 `0` 自动阻断当日再开仓，次日开盘自动交收解冻恢复；跨重启持久化至 SQLite `fusion_positions` 表。
+- **Fusion 正 T 实时引擎与右下角置顶即时弹窗（PR #3）**：
+  - 集成 [`docs/fusion-high-avg-ref-strategy.md`](docs/fusion-high-avg-ref-strategy.md) 冠军规则与低回撤预设 `same_freq`，严格区分完整闭合分钟线推进与逐 tick 即时风控，后台补充采集上证 50（`000016.SH`）/ 中证 1000（`000852.SH`）代理黄白剪刀差。
+  - 新增右下角无边框置顶不抢键盘焦点弹窗，清晰区分「正T买入」「正T卖出」「ETF反T卖开」「ETF反T买回」四类信号、防卖飞/硬止损价与反 T 差价；同步专属 Web Audio 提示音与系统原生通知。
+  - 设置页新增 ETF 反 T 卖开独立开关与四向模拟弹窗测试按钮；自选股页展示「ETF双T / 个股正T」标签、实时持仓/冻结态，并支持手动登记「记正买 / 记反卖 / 改成本 / 平仓」。
+
+### Changed
+- 本地集成自 `harryzhu123/ashare-volpulse@4830a8f`，保留 `LostMoonkin/ashare-volpulse` 更新源。做 T 默认关闭，可在「设置 → 阈值提醒」启用。信号自动登记为模拟仓位，不读取账户或下单。
+- 补充 `302` 前缀创业板个股 `±20%` 涨跌停价计算规则。
+
+### 升级与回退说明
+- **平滑原地升级**：从 `v0.3.0` 及更早版本升级时，本地 SQLite 首次启动会自动幂等新增 `alert_events.fusion_meta_json` 与 `fusion_positions` 表及扩展列，完整保留历史分时、自选股、告警记录、配置与加密 API Key。
+- **回退提示**：若需回退至 `v0.3.0`，建议先备份并清理 `%APPDATA%\ashare-volpulse\ashare-volpulse.sqlite*` 后再运行旧版程序，以免新告警类型在旧版界面显示异常。
+
 ## [0.3.0] - 2026-12-25
 
 ### Added
