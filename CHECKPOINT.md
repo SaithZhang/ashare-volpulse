@@ -92,3 +92,7 @@ IntradayMarketDesk 的 `/api/eastmoney` 依次尝试三个主机均失败并返�
 - 本地 Git 远端 `harryzhu123` 跟踪全部分支，不拉取标签。新副本可执行 `git remote add --no-tags harryzhu123 https://github.com/harryzhu123/ashare-volpulse.git`。后续用 `git fetch harryzhu123` 和 `git log --oneline HEAD..harryzhu123/main` 审阅增量，另查 `git branch -r --no-merged harryzhu123/main --list 'harryzhu123/*'`。未设置定时拉取或自动合并。
 
 下一步在部署前用同一交易日的真实分钟数据比对桌面 ETF 提醒与作者回测脚本的入场时间、触发价及费用假设。
+
+## 2026-12-28 Mac 做 T 试用入口
+
+在 `local/macos-deploy` 的 `b90836d` 构建本地 `release/t-preview-0.4.0/mac-arm64/A股能量看板做T预览.app`。包标识 `com.asharevolpulse.tpreview`，包名 `ashare-volpulse-t-preview`，产品名与原版不同，沿用 Electron 按应用名区分的 userData。没有替换已安装的 v0.3.0，也没有复制自选或用户库。构建、arm64、版本、签名、包内数据目录配置与四个测试按钮已核对。未启动此包或验证实际发声。首次试用在「设置 → 阈值提醒」先测弹窗，再按需启用做 T。
