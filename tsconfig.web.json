@@ -26,6 +26,7 @@
     "src/shared/**/*",
     "src/renderer/src/**/*",
     "src/preload/index.ts",
-    "tests/renderer/**/*"
+    "tests/renderer/**/*",
+    "tests/replay/recordedSignal.ts"
   ]
 }

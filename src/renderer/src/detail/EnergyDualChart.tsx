@@ -11,7 +11,7 @@ import {
 } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 import { buildEnergyChartDataset } from '../../../shared/chartData';
-import type { AlertEventRow, MarketDashboardState } from '../../../shared/types';
+import type { AlertEventRow, MarketDashboardState, ReplayFusionSignal } from '../../../shared/types';
 import { buildEnergyChartOption } from './chartOption';
 
 // 按需注册所需图表与组件，显著缩减渲染层打包体积与启动开销
@@ -33,6 +33,7 @@ export interface EnergyDualChartProps {
   market: MarketDashboardState | null;
   symbol: string;
   alerts: readonly AlertEventRow[];
+  recordedFusionSignals?: readonly ReplayFusionSignal[];
   slopeWindow?: number;
   expandThresholdPct?: number;
   shrinkThresholdPct?: number;
@@ -49,6 +50,7 @@ export function EnergyDualChart({
   market,
   symbol,
   alerts,
+  recordedFusionSignals,
   slopeWindow,
   expandThresholdPct,
   shrinkThresholdPct,
@@ -64,11 +66,12 @@ export function EnergyDualChart({
         market,
         symbol,
         alerts,
+        recordedFusionSignals,
         slopeWindow,
         expandThresholdPct,
         shrinkThresholdPct,
       }),
-    [market, symbol, alerts, slopeWindow, expandThresholdPct, shrinkThresholdPct]
+    [market, symbol, alerts, recordedFusionSignals, slopeWindow, expandThresholdPct, shrinkThresholdPct]
   );
   const datasetRef = useRef(dataset);
   datasetRef.current = dataset;

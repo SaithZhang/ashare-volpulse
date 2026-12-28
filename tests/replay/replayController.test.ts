@@ -7,8 +7,10 @@ import {
   MARKET_TOTAL_SYMBOL,
   MONITORED_INDEX_SYMBOLS,
   REPLAY_ALERT_PREFIX,
+  SIMULATED_ALERT_PREFIX,
 } from '../../src/shared/constants';
 import type { IntradayBarRow, MonitorConfig } from '../../src/shared/types';
+import { recordedSignal } from './recordedSignal';
 
 const openDbs: AppDatabase[] = [];
 
@@ -75,6 +77,56 @@ function seedTradingDay(
 }
 
 describe('InteractiveReplayController', () => {
+  it('replays only recorded T signals at their trigger minute without dispatching or writing them', () => {
+    vi.useFakeTimers();
+    const db = createMemoryDb();
+    const buy = recordedSignal();
+    const date = buy.tradeDate;
+    seedTradingDay(db, '2026-11-24');
+    seedTradingDay(db, date);
+    const buyId = db.insertAlertEvent(buy);
+    db.markAlertEventRead(buyId);
+    const sellId = db.insertAlertEvent({
+      ...recordedSignal({ action: 'SELL' }),
+      // 延迟提醒到下一分钟才发出
+      createdAt: buy.createdAt + 60_000,
+    });
+    for (const prefix of [SIMULATED_ALERT_PREFIX, REPLAY_ALERT_PREFIX]) {
+      db.insertAlertEvent({ ...buy, message: prefix + buy.message });
+    }
+    db.insertAlertEvent({ ...buy, minuteIndex: 240 });
+    db.insertAlertEvent({ ...buy, fusionMeta: null });
+    db.insertAlertEvent({ ...buy, eventType: 'FUSION_SELL' });
+    db.insertAlertEvent(recordedSignal({ triggerPrice: 0 }));
+    for (let i = 0; i < 201; i++) {
+      db.insertAlertEvent({ ...buy, eventType: 'VOLUME_SLOPE', createdAt: buy.createdAt + 120_000 });
+    }
+    const before = db.getAlertEvents(date, -1);
+    const controller = new InteractiveReplayController({
+      database: db, getLiveMonitorConfig: () => ({ ...DEFAULT_MONITOR_CONFIG, alertsEnabled: false }),
+    });
+    const day = controller.loadDate(date);
+    expect(day.recordedFusionSignals.map((s) => s.id)).toEqual([sellId, buyId]);
+    expect(day.alerts).toEqual([]);
+    expect(day.totalDayAlertCount).toBe(0);
+    expect(controller.seek(120).recordedFusionSignals).toEqual([]);
+    const started = controller.play();
+    vi.advanceTimersByTime(started.stepIntervalMs);
+    const atBuy = controller.getState();
+    expect(atBuy.currentTimeLabel).toBe('13:00');
+    expect(atBuy.recordedFusionSignals).toMatchObject([{ id: buyId, isRead: true }]);
+    expect(atBuy.newlyTriggeredAlerts).toEqual([]);
+    expect(controller.seek(122).recordedFusionSignals).toEqual(day.recordedFusionSignals);
+    expect(controller.step(-1).recordedFusionSignals).toEqual(atBuy.recordedFusionSignals);
+    expect(controller.updateParams({ slopeWindow: 10 }).recordedFusionSignals).toEqual(atBuy.recordedFusionSignals);
+    expect(controller.restart().recordedFusionSignals).toEqual([]);
+    expect(controller.loadDate('2026-11-24').recordedFusionSignals).toEqual([]);
+    expect(controller.loadDate('2026-11-22').recordedFusionSignals).toEqual([]);
+    expect(db.getAlertEvents(date, -1)).toEqual(before);
+    expect(db.getFusionPositions()).toEqual([]);
+    controller.dispose();
+  });
+
   it('handles empty SQLite gracefully without throwing', () => {
     const db = createMemoryDb();
     let liveConfig: MonitorConfig = { ...DEFAULT_MONITOR_CONFIG };

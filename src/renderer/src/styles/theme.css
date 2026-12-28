@@ -1816,6 +1816,67 @@ body,
   overflow-y: auto;
 }
 
+.replay-signals .panel-title {
+  justify-content: flex-start;
+  margin-bottom: 6px;
+}
+
+.replay-signals .btn {
+  margin-left: auto;
+}
+
+.replay-signal-list {
+  max-height: 228px;
+  overflow-y: auto;
+}
+
+.replay-signal-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.replay-signal-row:disabled {
+  cursor: default;
+}
+
+.replay-signal-row:enabled:hover,
+.replay-signal-row[aria-current] {
+  background: var(--color-flat-soft);
+}
+
+.replay-signal-badge {
+  flex: 0 0 20px;
+  line-height: 20px;
+  border-radius: 5px;
+  text-align: center;
+  color: #0d1117;
+}
+
+.replay-signal-head {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
+}
+
+.replay-signal-note {
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 400;
+}
+
 /* 卸载全量清理二次确认弹窗 */
 .cleanup-modal-card {
   width: 600px;

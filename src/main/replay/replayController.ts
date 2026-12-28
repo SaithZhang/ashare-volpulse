@@ -1,7 +1,11 @@
+import { isFusionAlertEventType } from '../../core/fusionStrategyEngine';
+import { LAST_MINUTE_INDEX, timestampToMinuteIndex } from '../../core/tradingClock';
 import {
   DEFAULT_REPLAY_SPEED,
+  REPLAY_ALERT_PREFIX,
   REPLAY_BASE_STEP_MS,
   REPLAY_SPEED_MULTIPLIERS,
+  SIMULATED_ALERT_PREFIX,
   areReplayParamsEqual,
   type ReplaySpeedMultiplier,
 } from '../../shared/constants';
@@ -9,6 +13,7 @@ import type {
   AlertDispatchPayload,
   MonitorConfig,
   ReplayAvailableDateInfo,
+  ReplayFusionSignal,
   ReplayMonitorParams,
   ReplaySessionState,
   ReplayTriggerReason,
@@ -86,6 +91,26 @@ function sanitizeReplayParams(
   return extractReplayParams(merged);
 }
 
+function loadRecordedFusionSignals(db: AppDatabase, tradeDate: string): ReplayFusionSignal[] {
+  // SQLite LIMIT -1 读取整日，避免早盘信号被最近 200 条普通提醒挤掉。
+  const signals: ReplayFusionSignal[] = [];
+  for (const row of db.getAlertEvents(tradeDate, -1)) {
+    const { eventType, fusionMeta, minuteIndex, message } = row;
+    if (
+      !isFusionAlertEventType(eventType) ||
+      message.startsWith(SIMULATED_ALERT_PREFIX) || message.startsWith(REPLAY_ALERT_PREFIX) ||
+      !fusionMeta || eventType !== `FUSION_${fusionMeta.action}` ||
+      !Number.isFinite(fusionMeta.triggerPrice) || fusionMeta.triggerPrice <= 0 ||
+      !Number.isInteger(minuteIndex) || minuteIndex < 0 || minuteIndex > LAST_MINUTE_INDEX
+    ) continue;
+
+    // 行情延迟时，最早在提醒实际发出的分钟展示，不能回填到更早的计算 K 线。
+    const triggeredMinute = timestampToMinuteIndex(row.createdAt) ?? minuteIndex;
+    signals.push({ ...row, eventType, fusionMeta, minuteIndex: Math.max(minuteIndex, triggeredMinute) });
+  }
+  return signals;
+}
+
 /**
  * 独立交互式复盘回放会话控制器：
  * - 完全独立于实盘 PollingScheduler 与 AlertDispatcher 运行
@@ -106,6 +131,7 @@ export class InteractiveReplayController {
   private timer: ReturnType<typeof setInterval> | null = null;
   private currentStepIndex = 0;
   private cachedFrames: ReplayStepResult[] = [];
+  private recordedFusionSignals: ReplayFusionSignal[] = [];
   private cumulativeAlertsByStep: AlertDispatchPayload[][] = [];
   private alertCountBySymbolByStep: Array<Record<string, number>> = [];
   private totalDayAlertCount = 0;
@@ -460,6 +486,7 @@ export class InteractiveReplayController {
     });
 
     const frames = engine.computeAllFrames();
+    this.recordedFusionSignals = loadRecordedFusionSignals(this.db, tradeDate);
     const cumulativeAlertsByStep: AlertDispatchPayload[][] = [];
     const alertCountBySymbolByStep: Array<Record<string, number>> = [];
     let runningAlerts: AlertDispatchPayload[] = [];
@@ -558,6 +585,9 @@ export class InteractiveReplayController {
       isCustomParams,
       marketState: frame ? frame.state : null,
       alerts: this.cumulativeAlertsByStep[stepIndex] ?? [],
+      recordedFusionSignals: frame
+        ? this.recordedFusionSignals.filter((signal) => signal.minuteIndex + 1 <= stepIndex)
+        : [],
       newlyTriggeredAlerts: [...newlyTriggeredAlerts],
       totalDayAlertCount: this.totalDayAlertCount,
       alertCountBySymbol: this.alertCountBySymbolByStep[stepIndex] ?? {},

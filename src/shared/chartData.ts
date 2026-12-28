@@ -13,6 +13,7 @@ import type {
   BaselineMeta,
   IntradayBarRow,
   MarketDashboardState,
+  ReplayFusionSignal,
   SymbolEnergySnapshot,
   VolumePriceQuadrantType,
   VolumeStateType,
@@ -70,6 +71,8 @@ export interface EnergyChartDataset {
   baselineMeta: BaselineMeta | null;
   /** 当日该标的异动散点 */
   alertMarkers: ChartAlertMarker[];
+  /** 回放上图价格轴的原始买卖点，不混入下图量能三角。 */
+  fusionSignals: ReplayFusionSignal[];
   /** 是否存在任意可绘制的有效数据 */
   hasData: boolean;
   degraded: boolean;
@@ -202,6 +205,7 @@ export function buildEnergyChartDataset(params: {
   market: MarketDashboardState | null;
   symbol: string;
   alerts: readonly AlertEventRow[];
+  recordedFusionSignals?: readonly ReplayFusionSignal[];
   slopeWindow?: number;
   expandThresholdPct?: number;
   shrinkThresholdPct?: number;
@@ -236,6 +240,7 @@ export function buildEnergyChartDataset(params: {
       prevAuctionTurnover: null,
       baselineMeta: null,
       alertMarkers: [],
+      fusionSignals: [],
       hasData: false,
       degraded: true,
       degradedReason: '行情数据初始化中',
@@ -552,7 +557,13 @@ export function buildEnergyChartDataset(params: {
     });
   }
 
+  const fusionSignals = market.status.mode === 'REPLAY' && market.watchlist.some((w) => w.symbol === symbol)
+    ? (params.recordedFusionSignals ?? []).filter(
+        (signal) => signal.symbol === symbol && signal.tradeDate === displayDate
+      )
+    : [];
   const hasData =
+    fusionSignals.length > 0 ||
     todayCum.some((v) => v !== null) ||
     prevCum.some((v) => v !== null) ||
     priceSeries.some((v) => v !== null);
@@ -578,6 +589,7 @@ export function buildEnergyChartDataset(params: {
     prevAuctionTurnover,
     baselineMeta,
     alertMarkers,
+    fusionSignals,
     hasData,
     degraded: degraded || !hasData,
     degradedReason: degradedReason ?? (!hasData ? '暂无分时数据' : null),

@@ -6,6 +6,7 @@ import {
 } from '../../src/shared/chartData';
 import { MARKET_TOTAL_SYMBOL, SIMULATED_ALERT_PREFIX } from '../../src/shared/constants';
 import type { AlertEventRow, IntradayBarRow, MarketDashboardState } from '../../src/shared/types';
+import { recordedSignal } from '../replay/recordedSignal';
 
 function makeIndexBars(symbol: string, tradeDate: string, scale: number): IntradayBarRow[] {
   const bars: IntradayBarRow[] = [];
@@ -100,6 +101,27 @@ function makeDashboard(): MarketDashboardState {
 }
 
 describe('buildEnergyChartDataset', () => {
+  it('isolates recorded B/S from live views, other dates, symbols and volume markers', () => {
+    const market = makeDashboard();
+    const signal = recordedSignal();
+    const symbol = signal.symbol;
+    market.watchlist = [{ ...market.indices[0], symbol, isIndex: false }];
+    const recordedFusionSignals = [
+      signal,
+      { ...signal, symbol: '000001.SH' },
+      { ...signal, tradeDate: '2026-11-24' },
+    ];
+    const chart = (target: string) => buildEnergyChartDataset({
+      market, symbol: target, alerts: [], recordedFusionSignals,
+    });
+    expect(chart(symbol).fusionSignals).toEqual([]);
+    market.status.mode = 'REPLAY';
+    expect(chart(symbol).fusionSignals).toEqual([signal]);
+    expect(chart(symbol).alertMarkers).toEqual([]);
+    expect(chart('000001.SH').fusionSignals).toEqual([]);
+    expect(chart(MARKET_TOTAL_SYMBOL).fusionSignals).toEqual([]);
+  });
+
   it('folds lunch break cleanly, keeps 09:25 auction anchor isolated, and computes slope + alert markers', () => {
     const market = makeDashboard();
     const alerts: AlertEventRow[] = [

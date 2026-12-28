@@ -11,6 +11,7 @@ import {
   type ReplayConsoleContentProps,
 } from '../../src/renderer/src/detail/ReplayConsolePanel';
 import { MARKET_TOTAL_SYMBOL, REPLAY_ALERT_PREFIX } from '../../src/shared/constants';
+import { recordedSignal } from '../replay/recordedSignal';
 import type {
   AlertDispatchPayload,
   MarketDashboardState,
@@ -172,6 +173,7 @@ function makeReplayState(overrides?: Partial<ReplaySessionState>): ReplaySession
     isCustomParams: false,
     marketState: makeDashboardState(),
     alerts: [alert],
+    recordedFusionSignals: [],
     newlyTriggeredAlerts: [],
     totalDayAlertCount: 1,
     alertCountBySymbol: { [MARKET_TOTAL_SYMBOL]: 1 },
@@ -225,6 +227,29 @@ function renderConsole(overrides?: Partial<ReplayConsoleContentProps>): string {
 }
 
 describe('ReplayConsolePanel helpers and UI', () => {
+  it('keeps recorded T signals separate, including reverse buybacks, blocked exits and missing history', () => {
+    const buyback = recordedSignal({
+      tradeSide: 'REV', entryPrice: 3.15, unrealizedPct: 0.86, ruleSummary: '二次回踩',
+    });
+    const blocked = recordedSignal({ action: 'SELL', limitBlocked: true, unrealizedPct: -9.99 });
+    const html = renderConsole({
+      replayState: makeReplayState({
+        stepIndex: 121, currentTimeLabel: '13:00', finished: false,
+        recordedFusionSignals: [buyback, { ...blocked, id: 2 }],
+      }),
+    });
+    expect(html).toContain('做 T 信号 · 全部标的 2 条');
+    expect(html).toContain('盘中记录，非实际成交');
+    expect(html).toContain('ETF反T买回 3.123');
+    expect(html).toContain('卖开 3.150 · 模型价差 +0.86%');
+    expect(html).toContain('二次回踩');
+    expect(html).toContain('封板顺延');
+    expect(html).not.toContain('-9.99%');
+    expect(html).toContain('已移出自选');
+    expect(html).toContain('查看全天');
+    expect(renderConsole()).toContain('暂无做 T 记录');
+  });
+
   it('resolves replay sound trigger strictly for unmuted dynamic play steps', () => {
     const surge = makeReplayAlert({ symbol: MARKET_TOTAL_SYMBOL, direction: 'SURGE' });
     const shrink = makeReplayAlert({ id: -2, symbol: '300750.SZ', direction: 'SHRINK' });

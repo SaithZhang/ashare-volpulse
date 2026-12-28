@@ -7,6 +7,7 @@ import {
 } from '@renderer/detail/chartOption';
 import { CHART_SLOT_COUNT, type EnergyChartDataset } from '../../src/shared/chartData';
 import type { VolumePriceQuadrantType, VolumeStateType } from '../../src/shared/types';
+import { recordedSignal } from '../replay/recordedSignal';
 
 function makeStockDataset(overrides?: Partial<EnergyChartDataset>): EnergyChartDataset {
   const empty = () => new Array<number | null>(CHART_SLOT_COUNT).fill(null);
@@ -50,6 +51,7 @@ function makeStockDataset(overrides?: Partial<EnergyChartDataset>): EnergyChartD
     prevAuctionTurnover: null,
     baselineMeta: null,
     alertMarkers: [],
+    fusionSignals: [],
     hasData: true,
     degraded: false,
     degradedReason: null,
@@ -58,6 +60,31 @@ function makeStockDataset(overrides?: Partial<EnergyChartDataset>): EnergyChartD
 }
 
 describe('chartOption', () => {
+  it('places B/S at trigger prices on the upper right axis and escapes recorded text', () => {
+    const buy = recordedSignal({ ruleSummary: '均价 < 价格' });
+    const sell = recordedSignal({ action: 'SELL', tradeSide: 'REV', triggerPrice: 3.119 });
+    const ds = makeStockDataset({ symbol: buy.symbol, fusionSignals: [buy, sell] });
+    ds.priceSeries[121] = 3.125;
+    const option = buildEnergyChartOption(ds) as {
+      series: Array<{ id?: string }>;
+      tooltip: { formatter: (args: unknown) => string };
+    };
+    expect(option.series.find((s) => s.id === 'recorded-fusion-signals')).toMatchObject({
+      xAxisIndex: 0, yAxisIndex: 1,
+      data: [
+        { value: [121, 3.123], label: { formatter: 'B', position: 'bottom' } },
+        { value: [121, 3.119], label: { formatter: 'S', position: 'top' } },
+      ],
+    });
+    const text = option.tooltip.formatter([{ axisValueIndex: 121 }]);
+    expect(text).toContain('正T买入 3.123');
+    expect(text).toContain('ETF反T卖开 3.119');
+    expect(text).toContain('均价 &lt; 价格');
+    expect(text).toContain('13:00:07');
+    expect(text).toContain('3.125');
+    expect(option.tooltip.formatter([{ axisValueIndex: 120 }])).not.toContain('正T买入');
+  });
+
   it('picks independent units for upper cumulative axis (亿) and lower 1m bar axis (万)', () => {
     const ds = makeStockDataset();
     expect(pickTurnoverAxisUnit(ds.todayCum, ds.prevCum)).toEqual({ divisor: 1e8, unit: '亿' });

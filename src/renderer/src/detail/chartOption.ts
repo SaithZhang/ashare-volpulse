@@ -8,6 +8,7 @@ import {
 import { isExchangeFundSymbol } from '../../../shared/constants';
 import {
   formatBaselineCopy,
+  formatReplaySignal,
   formatSignedPct,
   formatTurnover,
   formatVolumePriceQuadrant,
@@ -183,7 +184,13 @@ export function buildEnergyChartOption(dataset: EnergyChartDataset): EChartsCore
     }
   }
 
-  const hasPrice = dataset.priceSeries.some((p) => p !== null);
+  const signals = dataset.fusionSignals.map((signal) => ({
+    slot: signal.minuteIndex + 1,
+    price: signal.fusionMeta.triggerPrice,
+    buy: signal.fusionMeta.action === 'BUY',
+    label: formatReplaySignal(signal),
+  }));
+  const hasPrice = signals.length > 0 || dataset.priceSeries.some((p) => p !== null);
   const marginalLegendName = `滚动${dataset.slopeWindow}m量比`;
   const safeName = escapeHtml(dataset.name);
   const safePriceName = escapeHtml(dataset.priceSeriesName);
@@ -247,6 +254,14 @@ export function buildEnergyChartOption(dataset: EnergyChartDataset): EChartsCore
         const lines: string[] = [
           `<div style="font-weight:600;margin-bottom:4px;">${safeName} · ${timeLabel}</div>`,
         ];
+        for (const { slot, label } of signals) {
+          if (slot !== slotIndex) continue;
+          lines.push(
+            `<div style="color:${label.color}"><b>${label.badge} · ${label.title} ${label.price}</b> · ${label.time}</div>`,
+            `<div style="white-space:normal;max-width:300px">${escapeHtml(label.reason)}</div>`
+          );
+          if (label.detail) lines.push(`<div>${escapeHtml(label.detail)}</div>`);
+        }
         lines.push(`<div>今日累计：<b>${formatTurnover(tCum)}</b></div>`);
         lines.push(`<div>${baselineCopy.tooltipBaselineLabel}：${formatTurnover(pCum)}</div>`);
         if (diff !== null && pct !== null) {
@@ -362,6 +377,7 @@ export function buildEnergyChartOption(dataset: EnergyChartDataset): EChartsCore
         nameGap: 10,
         nameTextStyle: { color: '#79c0ff', fontSize: 10, align: 'left', padding: [0, 0, 0, 4] },
         scale: true,
+        boundaryGap: signals.length ? ['18%', '18%'] : [0, 0],
         splitNumber: 3,
         axisLabel: {
           color: '#79c0ff',
@@ -540,6 +556,33 @@ export function buildEnergyChartOption(dataset: EnergyChartDataset): EChartsCore
             },
           ]
         : []),
+      // 提醒原价可能不同于分钟收盘价，独立散点参与右轴缩放，不改写分时线。
+      ...(signals.length ? [{
+        id: 'recorded-fusion-signals',
+        name: '做 T 信号',
+        type: 'scatter',
+        xAxisIndex: 0,
+        yAxisIndex: 1,
+        z: 8,
+        clip: false,
+        symbolSize: 7,
+        data: signals.map(({ slot, price, buy, label }) => ({
+          value: [slot, price],
+          itemStyle: { color: label.color, opacity: 1, borderWidth: 1, borderColor: '#0d1117' },
+          label: {
+            show: true,
+            position: buy ? 'bottom' : 'top',
+            distance: 2,
+            formatter: label.badge,
+            backgroundColor: label.color,
+            color: '#0d1117',
+            fontSize: 11,
+            fontWeight: 'bold',
+            padding: [2, 4],
+            borderRadius: 4,
+          },
+        })),
+      }] : []),
       // 下图：对比基线 1 分钟增量柱
       {
         name: baselineCopy.chartBarLegend,

@@ -24,6 +24,7 @@ import {
   formatBaselineCopy,
   formatClockTime,
   formatPrice,
+  formatReplaySignal,
   formatSignedPct,
   formatSignedTurnover,
   formatTurnover,
@@ -239,6 +240,7 @@ export function ReplayConsoleContent({
   onAlertDirectionFilterChange,
   onClickAlertItem,
 }: ReplayConsoleContentProps) {
+  const chartPanel = useRef<HTMLElement>(null);
   const market = replayState?.marketState ?? null;
   const availableDates = replayState?.availableDates ?? [];
   const totalSteps = replayState?.totalSteps ?? 0;
@@ -248,6 +250,7 @@ export function ReplayConsoleContent({
   const playing = Boolean(replayState?.playing);
   const params = replayState?.params ?? null;
   const alerts = replayState?.alerts ?? [];
+  const signals = replayState?.recordedFusionSignals ?? [];
   const totalDayAlertCount = replayState?.totalDayAlertCount ?? 0;
   const alertCounts = replayState?.alertCountBySymbol ?? {};
 
@@ -683,6 +686,14 @@ export function ReplayConsoleContent({
               onClick={() => onSelectSymbol(stock.symbol)}
             >
               {stock.name}
+              {(['BUY', 'SELL'] as const).map((action) => {
+                const triggered = signals.some(
+                  (s) => s.symbol === stock.symbol && !s.fusionMeta.limitBlocked && s.fusionMeta.action === action
+                );
+                return triggered && (
+                  <b key={action} className={action === 'BUY' ? 'tone-up' : 'tone-down'}> {action[0]}</b>
+                );
+              })}
               {(alertCounts[stock.symbol] ?? 0) > 0 && (
                 <span className="pill-alert-count">{alertCounts[stock.symbol]}</span>
               )}
@@ -896,11 +907,12 @@ export function ReplayConsoleContent({
 
       {/* ECharts 双图联动（与实盘同源绘制，三角完全由回放推演告警驱动） */}
       {market && (
-        <section className="panel-card chart-panel-card">
+        <section ref={chartPanel} className="panel-card chart-panel-card">
           <EnergyDualChart
             market={market}
             symbol={selectedSymbol}
             alerts={alerts}
+            recordedFusionSignals={signals}
             slopeWindow={metrics?.slopeWindow ?? params?.slopeWindow ?? 5}
             expandThresholdPct={params?.expandThresholdPct}
             shrinkThresholdPct={params?.shrinkThresholdPct}
@@ -922,6 +934,63 @@ export function ReplayConsoleContent({
               <span className="tone-warn">降级：{market.status.degradedReasons.join('；')}</span>
             )}
           </div>
+        </section>
+      )}
+
+      {market && (
+        <section className="panel-card compact-card replay-signals">
+          <div className="panel-title">
+            <span>做 T 信号 · 全部标的 {signals.length} 条</span>
+            <span className="tone-up">B 买入</span>
+            <span className="tone-down">S 卖出</span>
+            <span className="replay-signal-note">截至 {currentTimeLabel} · 盘中记录，非实际成交</span>
+            {stepIndex < maxStep && (
+              <button type="button" className="btn btn-sm" onClick={() => onSeek(maxStep)}>
+                查看全天
+              </button>
+            )}
+          </div>
+          {signals.length === 0 ? (
+            <div className="replay-signal-note">暂无做 T 记录。只显示当时发出的提醒，不按当前参数补算。</div>
+          ) : (
+            <div className="replay-signal-list">
+              {signals.map((signal) => {
+                const label = formatReplaySignal(signal);
+                const available = market.watchlist.some((stock) => stock.symbol === signal.symbol);
+                const active = selectedSymbol === signal.symbol && stepIndex === signal.minuteIndex + 1;
+                return (
+                  <button
+                    key={signal.id}
+                    className="replay-signal-row"
+                    type="button"
+                    aria-current={active ? 'true' : undefined}
+                    disabled={!available || busy}
+                    title={available ? '点击切换标的并定位到触发分钟' : '已移出自选，仅显示记录'}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onSelectSymbol(signal.symbol);
+                      onSeek(signal.minuteIndex + 1);
+                      chartPanel.current?.scrollIntoView({ block: 'start' });
+                    }}
+                  >
+                    <b className="replay-signal-badge" style={{ backgroundColor: label.color }}>
+                      {label.badge}
+                    </b>
+                    <span>
+                      <span className="replay-signal-head">
+                        <time>{label.time}</time>
+                        <strong>{signal.name} {signal.symbol}</strong>
+                        <b style={{ color: label.color }}>{label.title} {label.price}</b>
+                        {label.detail && <span>{label.detail}</span>}
+                        {!available && <span>已移出自选</span>}
+                      </span>
+                      <span className="replay-signal-note">{label.reason}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </section>
       )}
 

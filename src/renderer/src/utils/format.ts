@@ -4,10 +4,12 @@ import {
   type BaselineCopyLabels,
 } from '../../../core/baselineEngine';
 import { evaluateVolumePriceQuadrant } from '../../../core/volumePriceQuadrant';
+import { formatFusionPrice, getFusionSignalTitle } from '../../../core/fusionStrategyEngine';
 import { isExchangeFundSymbol } from '../../../shared/constants';
 import { resolveSymbolPrice } from '../../../shared/snapshotView';
 import type {
   MarketPhaseType,
+  ReplayFusionSignal,
   SymbolEnergySnapshot,
   VolumePriceQuadrantType,
   VolumeStateType,
@@ -107,6 +109,36 @@ export function formatSignedPct(pct: number | null | undefined, digits = 1): str
   }
   const sign = pct > 0 ? '+' : '';
   return `${sign}${pct.toFixed(digits)}%`;
+}
+
+/** 使用提醒自身的入场价和模型差价，不把相邻 B/S 当成一对成交。 */
+export function formatReplaySignal(signal: ReplayFusionSignal) {
+  const { fusionMeta: meta, symbol, eventType } = signal;
+  const buy = meta.action === 'BUY';
+  const reverse = meta.tradeSide === 'REV';
+  const entry = meta.isEntry ?? (reverse ? !buy : buy);
+  const details: string[] = [];
+  if (meta.limitBlocked) {
+    details.push('封板顺延');
+  } else if (entry && Number.isFinite(meta.stopLossPrice)) {
+    details.push(`${reverse ? '防卖飞' : '止损'} ${formatFusionPrice(meta.stopLossPrice, symbol)}`);
+  } else if (!entry) {
+    if (Number.isFinite(meta.entryPrice)) {
+      details.push(`${reverse ? '卖开' : '买入'} ${formatFusionPrice(meta.entryPrice, symbol)}`);
+    }
+    if (Number.isFinite(meta.unrealizedPct)) {
+      details.push(`模型价差 ${formatSignedPct(meta.unrealizedPct, 2)}`);
+    }
+  }
+  return {
+    badge: meta.limitBlocked ? '缓' : buy ? 'B' : 'S',
+    color: meta.limitBlocked ? '#e3b341' : buy ? '#ff7b72' : '#56d364',
+    title: reverse ? getFusionSignalTitle(meta, eventType) : buy ? '正T买入' : '正T卖出',
+    price: formatFusionPrice(meta.triggerPrice, symbol),
+    time: formatClockTime(signal.createdAt),
+    reason: typeof meta.ruleSummary === 'string' && meta.ruleSummary ? meta.ruleSummary : signal.message,
+    detail: details.join(' · '),
+  };
 }
 
 /** A 股红涨绿跌语义类：严格 >0 为红，严格 <0 为绿，平盘 0 或缺失保持中性色 */
