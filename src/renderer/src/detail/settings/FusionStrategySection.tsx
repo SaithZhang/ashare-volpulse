@@ -67,7 +67,7 @@ export function FusionStrategySection({
       <h2 className="panel-title">
         <span>做 T 实时策略与置顶弹窗（ETF 双 T 互斥 / 个股纯正 T）</span>
         <span className="badge badge-compact badge-flat">
-          {cfg.preset === 'same_freq' ? '紧缓冲版' : '标准版 high_avg_ref'}
+          {cfg.preset === 'same_freq' ? '0.1% 缓冲' : '标准版 high_avg_ref'}
         </span>
       </h2>
 
@@ -75,7 +75,7 @@ export function FusionStrategySection({
         <div>
           <div className="setting-label">启用自选标的做 T 实时监控</div>
           <div className="setting-desc">
-            自动按标的类别分流：<strong>场内 ETF</strong> 运行 <code>etf_dual_t_mutex</code>（正反 T 单户 T+1 互斥），<strong>A 股个股</strong> 仅运行 <code>fusion_high_avg_ref</code>（纯正 T）。启用后补采上证50和中证1000。
+            自动按标的类别分流：<strong>场内 ETF</strong> 运行 <code>etf_dual_t_mutex</code>（正反 T 单户 T+1 互斥），<strong>A 股个股</strong> 仅运行 <code>fusion_high_avg_ref</code>（纯正 T）。开启后默认监控全部适用自选，补采上证50和中证1000。
             <br />信号按触发价自动记录模拟仓位，不读取券商账户、不下单。请自行核对可卖底仓与资金，未成交可在自选股中清除记录。
           </div>
         </div>
@@ -130,14 +130,14 @@ export function FusionStrategySection({
         <div>
           <div className="setting-label">策略参数预设</div>
           <div className="setting-desc">
-            标准版（<code>high_avg_ref</code>）：<code>d1=15 / d2=10 / buf=0.2% / t_wait=60m</code>；紧缓冲版（<code>same_freq</code>）：<code>buf=0.1% / t_wait=45m</code>。
+            标准版的均价线缓冲为 0.2%，二次试探等待 60 分钟。另一套参数分别为 0.1% 和 45 分钟。
           </div>
         </div>
         <div className="segmented-group">
           {(
             [
               ['high_avg_ref', '标准版'],
-              ['same_freq', '紧缓冲版'],
+              ['same_freq', '0.1% 缓冲'],
             ] as readonly [FusionStrategyPreset, string][]
           ).map(([val, label]) => (
             <button

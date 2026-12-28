@@ -162,6 +162,11 @@ export function WatchlistPanel({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [draggingSymbol, setDraggingSymbol] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState<ThresholdDraft | null>(null);
+  const [entryDraft, setEntryDraft] = useState<{
+    symbol: string;
+    side: FusionTradeSide;
+    price: string;
+  } | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
   const [savingModal, setSavingModal] = useState(false);
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -171,7 +176,7 @@ export function WatchlistPanel({
 
   // 同步模态框开关状态至主进程，并在弹窗打开时用 Esc 仅关闭弹窗而不隐藏整个详情窗口
   useEffect(() => {
-    const isOpen = editingDraft !== null;
+    const isOpen = editingDraft !== null || entryDraft !== null;
     onModalOpenChange?.(isOpen);
     if (!isOpen) return;
 
@@ -179,14 +184,17 @@ export function WatchlistPanel({
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        setEditingDraft(null);
+        if (!savingModal) {
+          setEditingDraft(null);
+          setEntryDraft(null);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => {
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [editingDraft, onModalOpenChange]);
+  }, [editingDraft, entryDraft, savingModal, onModalOpenChange]);
 
   useEffect(() => {
     return () => {
@@ -327,29 +335,28 @@ export function WatchlistPanel({
     }
   };
 
-  const handleRecordFusionEntry = async (
-    symbol: string,
-    defaultPrice: number | null,
-    side: FusionTradeSide = 'FWD'
-  ) => {
-    const label = side === 'REV' ? '反T卖开价' : '正T买入价';
-    const stopNote = side === 'REV' ? '+2% 防卖飞买回' : '-2% 止损与卖出';
-    const raw = window.prompt(
-      `输入 ${symbol} 的实际 ${label}（确认后按此价格跟踪 ${stopNote} 信号）：`,
-      defaultPrice !== null && defaultPrice > 0 ? String(defaultPrice) : ''
-    );
-    if (raw === null) return;
-    const parsed = Number(raw.trim());
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-      setErrorMsg(`请输入大于 0 的有效${label}`);
+  const openEntryModal = (symbol: string, price: number | null, side: FusionTradeSide) => {
+    setModalError(null);
+    setEntryDraft({ symbol, side, price: price && price > 0 ? String(price) : '' });
+  };
+
+  const saveEntry = async () => {
+    if (!entryDraft || savingModal) return;
+    const { symbol, side, price } = entryDraft;
+    const parsed = parseOptionalPriceInput(price, '成交价');
+    if (!parsed.ok || parsed.value === undefined) {
+      setModalError(parsed.error ?? '请输入成交价');
       return;
     }
-    setErrorMsg(null);
+    setSavingModal(true);
+    setModalError(null);
     try {
-      await window.api.recordManualFusionEntry(symbol, parsed, side);
-      void window.api.refreshMarketNow().catch(() => {});
+      await window.api.recordManualFusionEntry(symbol, parsed.value, side);
+      setEntryDraft(null);
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setModalError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingModal(false);
     }
   };
 
@@ -418,7 +425,9 @@ export function WatchlistPanel({
     try {
       const next = await window.api.updateWatchlistItem({
         symbol: editingDraft.symbol,
-        customThresholds: null,
+        customThresholds: parseOverride(
+          watchlistRows.find((r) => r.symbol === editingDraft.symbol)?.customThresholdsJson ?? null
+        ).fusionEnabled === false ? { fusionEnabled: false } : null,
       });
       onWatchlistChanged(next);
       setEditingDraft(null);
@@ -527,12 +536,14 @@ export function WatchlistPanel({
               const pct = resolveSymbolChangePct(snap);
               const turnover = resolveSymbolTurnover(snap);
               const badge = formatVolumeState(snap?.metrics?.volumeState);
-              const hasCustom = Boolean(row.customThresholdsJson);
               const parsedOv = parseOverride(row.customThresholdsJson);
+              const hasCustom = Object.keys(parsedOv).some((key) => key !== 'fusionEnabled');
               const fusionRowEnabled =
                 typeof parsedOv.fusionEnabled === 'boolean' ? parsedOv.fusionEnabled : true;
               const fState = market?.fusion?.symbolStates[row.symbol.toUpperCase()] ?? null;
-              const symStrategy = resolveFusionSymbolStrategy(row.symbol);
+              const symStrategy = globalConfig?.fusionStrategy?.enabled
+                ? resolveFusionSymbolStrategy(row.symbol)
+                : null;
               const isEtfSym = symStrategy === 'etf_dual_t_mutex';
               const toneClass = getSignedToneClass(pct);
 
@@ -634,7 +645,7 @@ export function WatchlistPanel({
                         title="清除该标的做 T 持仓跟踪（已平仓或未开仓）"
                         onClick={() => void handleClearFusionPos(row.symbol)}
                       >
-                        平仓
+                        清除记录
                       </button>
                     )}
                     {symStrategy !== null && fState?.inPosition && (
@@ -643,7 +654,7 @@ export function WatchlistPanel({
                         className="btn btn-sm"
                         title="手动修正当前做 T 持仓开仓均价"
                         onClick={() =>
-                          void handleRecordFusionEntry(
+                          openEntryModal(
                             row.symbol,
                             fState.entryPrice ?? price,
                             fState.positionSide ?? 'FWD'
@@ -653,13 +664,13 @@ export function WatchlistPanel({
                         改成本
                       </button>
                     )}
-                    {symStrategy !== null && !fState?.inPosition && (
+                    {symStrategy !== null && fusionRowEnabled && !fState?.inPosition && (
                       <>
                         <button
                           type="button"
                           className="btn btn-sm"
                           title="手动登记实际正 T 买入价"
-                          onClick={() => void handleRecordFusionEntry(row.symbol, price, 'FWD')}
+                          onClick={() => openEntryModal(row.symbol, price, 'FWD')}
                         >
                           {isEtfSym ? '记正买' : '记买入'}
                         </button>
@@ -668,7 +679,7 @@ export function WatchlistPanel({
                             type="button"
                             className="btn btn-sm"
                             title="手动登记实际 ETF 反 T 卖开价"
-                            onClick={() => void handleRecordFusionEntry(row.symbol, price, 'REV')}
+                            onClick={() => openEntryModal(row.symbol, price, 'REV')}
                           >
                             记反卖
                           </button>
@@ -714,6 +725,48 @@ export function WatchlistPanel({
           </div>
         )}
       </section>
+
+      {entryDraft && (
+        <div className="modal-backdrop">
+          <form
+            className="modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="entry-title"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void saveEntry();
+            }}
+          >
+            <h3 id="entry-title" className="panel-title">
+              {entryDraft.symbol} · {entryDraft.side === 'REV' ? '登记反 T 卖出' : '登记正 T 买入'}
+            </h3>
+            <label className="form-field">
+              <span>实际成交价（仅用于跟踪提醒，不会下单）</span>
+              <input
+                autoFocus
+                className="text-input"
+                inputMode="decimal"
+                disabled={savingModal}
+                value={entryDraft.price}
+                onChange={(e) => {
+                  setModalError(null);
+                  setEntryDraft({ ...entryDraft, price: e.target.value });
+                }}
+              />
+            </label>
+            {modalError && <div role="alert" className="modal-error-banner">{modalError}</div>}
+            <div className="modal-footer">
+              <button type="button" className="btn" disabled={savingModal} onClick={() => setEntryDraft(null)}>
+                取消
+              </button>
+              <button type="submit" className="btn btn-accent" disabled={savingModal}>
+                保存记录
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* 单股自定义阈值弹窗 */}
       {editingDraft && (
@@ -938,7 +991,7 @@ export function WatchlistPanel({
                 title="清空全部单股价格/涨跌幅阈值并将急缩放参数恢复为跟随全局默认"
                 onClick={() => void resetThresholdsToGlobal()}
               >
-                清空全部单股配置
+                清空单股阈值
               </button>
               <div style={{ display: 'flex', gap: '8px' }}>
                 <button

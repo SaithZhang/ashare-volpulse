@@ -1055,6 +1055,16 @@ body,
   font-size: 12px;
 }
 
+.watchlist-manage-row,
+.wl-col-quote,
+.wl-col-actions {
+  flex-wrap: wrap;
+}
+
+.wl-col-quote > span {
+  white-space: nowrap;
+}
+
 .watchlist-manage-row.dragging {
   opacity: 0.45;
   border-style: dashed;
