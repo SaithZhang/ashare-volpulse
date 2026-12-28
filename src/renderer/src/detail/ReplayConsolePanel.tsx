@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ALLOWED_BASELINE_MODES,
   ALLOWED_SLOPE_WINDOWS,
   MARKET_TOTAL_SYMBOL,
   REPLAY_SPEED_MULTIPLIERS,
@@ -10,6 +11,7 @@ import type {
   AlertDirection,
   AlertDispatchPayload,
   AlertMatchModeType,
+  BaselineMode,
   MarketDashboardState,
   MonitorConfig,
   ReplayMonitorParams,
@@ -18,6 +20,8 @@ import type {
 } from '../../../shared/types';
 import { playAlertSound } from '../audio/alertSound';
 import {
+  extractAlertBaselineTag,
+  formatBaselineCopy,
   formatClockTime,
   formatPrice,
   formatSignedPct,
@@ -27,6 +31,7 @@ import {
   getSignedToneClass,
   resolveSymbolChangePct,
   resolveSymbolPrice,
+  resolveSymbolStatusBadge,
   resolveSymbolTurnover,
 } from '../utils/format';
 import { EnergyDualChart } from './EnergyDualChart';
@@ -70,7 +75,8 @@ export function resolveReplaySoundDirection(
   if (state.triggerReason !== 'play') return null;
   if (state.newlyTriggeredAlerts.length === 0) return null;
   const preferred = state.newlyTriggeredAlerts.find((ev) => ev.symbol === selectedSymbol);
-  return (preferred ?? state.newlyTriggeredAlerts[0]).direction;
+  const chosen = preferred ?? state.newlyTriggeredAlerts[0];
+  return chosen.direction ?? null;
 }
 
 /** 判定普通「分时能量」页签是否应展示盘后无实盘告警引导入口（午休不弹出） */
@@ -285,6 +291,16 @@ export function ReplayConsoleContent({
       : selectedSnapshot?.degradedReason ?? null;
 
   const volBadge = formatVolumeState(metrics?.volumeState);
+  const activeBaselineMeta =
+    selectedSymbol === MARKET_TOTAL_SYMBOL
+      ? market?.marketTotal.baselineMeta ?? null
+      : selectedSnapshot?.baselineMeta ?? null;
+  const baselineCopy = formatBaselineCopy(activeBaselineMeta);
+  const flashBaselineTag = extractAlertBaselineTag(flashAlert?.message);
+  const symbolStatusBadge =
+    selectedSymbol === MARKET_TOTAL_SYMBOL
+      ? null
+      : resolveSymbolStatusBadge(selectedSnapshot, { stale: Boolean(market?.status.stale) });
   const pulseClass = flashAlert
     ? flashAlert.direction === 'SURGE'
       ? 'replay-pulse-surge'
@@ -322,14 +338,25 @@ export function ReplayConsoleContent({
                 {availableDates.length === 0 ? (
                   <option value="">暂无已录制交易日</option>
                 ) : (
-                  availableDates.map((d) => (
-                    <option key={d.tradeDate} value={d.tradeDate}>
-                      {d.tradeDate}
-                      {d.hasPrevBaseline && d.prevTradeDate
-                        ? ` (基线 ${d.prevTradeDate})`
-                        : ' (无昨日基线 · 降级)'}
-                    </option>
-                  ))
+                  availableDates.map((d) => {
+                    const isAvgMode = params?.baselineMode === 'avg_5d';
+                    const isLoadedDate = d.tradeDate === replayState?.tradeDate;
+                    const loadedMtMeta = isLoadedDate ? market?.marketTotal.baselineMeta : null;
+                    const dateSuffix =
+                      isAvgMode && loadedMtMeta?.effectiveMode === 'avg_5d'
+                        ? ` (${formatBaselineCopy(loadedMtMeta).comparisonLabel})`
+                        : d.hasPrevBaseline && d.prevTradeDate
+                          ? ` (基线 ${d.prevTradeDate})`
+                          : isAvgMode
+                            ? ' (无昨日基线)'
+                            : ' (无昨日基线 · 降级)';
+                    return (
+                      <option key={d.tradeDate} value={d.tradeDate}>
+                        {d.tradeDate}
+                        {dateSuffix}
+                      </option>
+                    );
+                  })
                 )}
               </select>
             </label>
@@ -348,14 +375,16 @@ export function ReplayConsoleContent({
                 {stepIndex}/{maxStep})
               </span>
             )}
-            {currentDateInfo && !currentDateInfo.hasPrevBaseline && (
-              <span
-                className="badge badge-warn"
-                title="该交易日缺少上一交易日完整录制基线，同比与斜率指标按降级处理且绝不补零"
-              >
-                无昨日基线
-              </span>
-            )}
+            {currentDateInfo &&
+              !currentDateInfo.hasPrevBaseline &&
+              market?.marketTotal.baselineMeta?.effectiveMode !== 'avg_5d' && (
+                <span
+                  className="badge badge-warn"
+                  title="该交易日缺少上一交易日完整录制基线，同比与斜率指标按降级处理且绝不补零"
+                >
+                  无昨日基线
+                </span>
+              )}
           </div>
 
           <div className="replay-toolbar-right">
@@ -388,9 +417,12 @@ export function ReplayConsoleContent({
           >
             <span>
               <strong>{flashAlert.name}</strong> ({formatClockTime(flashAlert.createdAt)} ·{' '}
-              {flashAlert.direction === 'SURGE' ? '急放量' : '急缩量'}){' '}
-              {flashAlert.windowMultiple.toFixed(2)}x · 斜率 {formatSignedPct(flashAlert.slope, 2)}
-              /分
+              {flashAlert.direction === 'SURGE' ? '急放量' : '急缩量'}
+              {flashBaselineTag ? ` · ${flashBaselineTag}` : ''})
+              {typeof flashAlert.windowMultiple === 'number' &&
+              typeof flashAlert.slope === 'number'
+                ? ` ${flashAlert.windowMultiple.toFixed(2)}x · 斜率 ${formatSignedPct(flashAlert.slope, 2)}/分`
+                : ` ${flashAlert.message}`}
             </span>
           </div>
         )}
@@ -443,6 +475,24 @@ export function ReplayConsoleContent({
           </div>
 
           <div className="replay-params-grid">
+            <div className="inline-num">
+              <span>对比基线</span>
+              <div className="segmented-group" role="radiogroup" aria-label="回放对比基线">
+                {ALLOWED_BASELINE_MODES.map((modeOpt: BaselineMode) => (
+                  <button
+                    key={modeOpt}
+                    type="button"
+                    role="radio"
+                    aria-checked={params.baselineMode === modeOpt}
+                    className={`seg-btn ${params.baselineMode === modeOpt ? 'active' : ''}`}
+                    onClick={() => onPatchParams({ baselineMode: modeOpt })}
+                  >
+                    {modeOpt === 'prev_day' ? '上一交易日' : '近 5 日同期均值'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <label className="inline-check">
               <input
                 type="checkbox"
@@ -770,12 +820,35 @@ export function ReplayConsoleContent({
               )}
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              {targetDegraded && (
-                <span className="badge badge-warn" title={targetDegradedReason ?? ''}>
-                  降级
+              {baselineCopy.badgeLabel && (
+                <span
+                  className={`badge ${baselineCopy.isFallback ? 'badge-warn' : 'badge-flat'}`}
+                  title={
+                    baselineCopy.isMultiDay && activeBaselineMeta?.sampleDates.length
+                      ? `均值样本日：${activeBaselineMeta.sampleDates.join(' / ')}`
+                      : '本地完整历史日不足 2 日，自动回退上一交易日基线'
+                  }
+                >
+                  {baselineCopy.badgeLabel}
                 </span>
               )}
-              <span className={`badge badge-${volBadge.tone}`}>{volBadge.label}</span>
+              {symbolStatusBadge ? (
+                <span
+                  className={`badge ${symbolStatusBadge.badgeClass}`}
+                  title={symbolStatusBadge.title}
+                >
+                  {symbolStatusBadge.label}
+                </span>
+              ) : (
+                <>
+                  {targetDegraded && (
+                    <span className="badge badge-warn" title={targetDegradedReason ?? ''}>
+                      降级
+                    </span>
+                  )}
+                  <span className={`badge badge-${volBadge.tone}`}>{volBadge.label}</span>
+                </>
+              )}
             </div>
           </div>
 
@@ -787,7 +860,7 @@ export function ReplayConsoleContent({
               </div>
             </div>
             <div className="metric-item">
-              <div className="metric-label">较基线日同期</div>
+              <div className="metric-label">{baselineCopy.replayComparisonLabel}</div>
               <div className={`metric-value ${getSignedToneClass(metrics?.cumRatioPct)}`}>
                 {metrics?.cumRatioPct !== null && metrics?.cumRatioPct !== undefined
                   ? `${formatSignedPct(metrics.cumRatioPct, 1)} / ${formatSignedTurnover(metrics.cumDiff)}`
@@ -829,12 +902,19 @@ export function ReplayConsoleContent({
             symbol={selectedSymbol}
             alerts={alerts}
             slopeWindow={metrics?.slopeWindow ?? params?.slopeWindow ?? 5}
+            expandThresholdPct={params?.expandThresholdPct}
+            shrinkThresholdPct={params?.shrinkThresholdPct}
             uiZoomFactor={uiZoomFactor}
           />
           <div className="chart-meta-bar">
             <span>
-              独立回放：{replayState?.tradeDate ?? '—'} vs 基线日：
-              {replayState?.prevTradeDate ?? '无'} · 源：
+              独立回放：{replayState?.tradeDate ?? '—'} vs{' '}
+              {baselineCopy.isMultiDay
+                ? `${baselineCopy.comparisonLabel}（${activeBaselineMeta?.sampleDates.join(' / ') ?? '—'}）`
+                : baselineCopy.isFallback
+                  ? `${baselineCopy.comparisonLabel}（${replayState?.prevTradeDate ?? '无'}）`
+                  : `基线日：${replayState?.prevTradeDate ?? '无'}`}{' '}
+              · 源：
               {market.status.activeIntradayProvider ?? '本地 SQLite'} · 当前推演时刻：
               {currentTimeLabel}
             </span>
@@ -906,6 +986,7 @@ export function ReplayConsoleContent({
             <div className="alert-list replay-alert-list">
               {filteredAlerts.map((ev) => {
                 const isSurge = ev.direction === 'SURGE';
+                const evBaselineTag = extractAlertBaselineTag(ev.message);
                 return (
                   <div
                     key={ev.id}
@@ -920,10 +1001,22 @@ export function ReplayConsoleContent({
                         <span className={`badge ${isSurge ? 'badge-up' : 'badge-down'}`}>
                           {isSurge ? '急放量' : '急缩量'}
                         </span>
+                        {evBaselineTag && (
+                          <>
+                            {' '}
+                            <span
+                              className={`badge badge-compact ${evBaselineTag.startsWith('基线回退') ? 'badge-warn' : 'badge-flat'}`}
+                            >
+                              {evBaselineTag}
+                            </span>
+                          </>
+                        )}
                       </span>
                       <span className="alert-row-meta">
-                        {ev.tradeDate} {formatClockTime(ev.createdAt)} · 斜率{' '}
-                        {formatSignedPct(ev.slope, 2)}/分 · 倍数 {ev.windowMultiple.toFixed(2)}x
+                        {ev.tradeDate} {formatClockTime(ev.createdAt)}
+                        {typeof ev.slope === 'number' && typeof ev.windowMultiple === 'number'
+                          ? ` · 斜率 ${formatSignedPct(ev.slope, 2)}/分 · 倍数 ${ev.windowMultiple.toFixed(2)}x`
+                          : ''}
                       </span>
                     </div>
                     <div className="alert-row-message">{ev.message}</div>

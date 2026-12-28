@@ -224,4 +224,126 @@ describe('AlertDispatcher', () => {
 
     dispatcher.dispose();
   });
+
+  it('includes trigger-time baseline wording in native notification title only for non-default baseline modes', () => {
+    const db = createMemoryDb();
+    const notifications: NativeNotificationRequest[] = [];
+
+    const dispatcher = new AlertDispatcher({
+      database: db,
+      isMuted: () => false,
+      broadcastAlert: vi.fn(),
+      sendNativeNotification: (req) => notifications.push(req),
+      allowSimulation: false,
+    });
+
+    const base: AlertEventInput = {
+      symbol: 'MARKET_TOTAL',
+      name: '沪深两市',
+      tradeDate: '2026-11-25',
+      minuteIndex: 42,
+      direction: 'SURGE',
+      slope: 4.5,
+      windowMultiple: 1.85,
+      cumRatio: 0.16,
+      message: '沪深两市快速放量：斜率 +4.50%/分，区间量比 1.85x',
+      createdAt: 1764036720000,
+    };
+
+    // 1. 默认 prev_day：标题零改动
+    dispatcher.dispatch(base);
+    expect(notifications[0].title).toBe('⚡ 快速放量 · 沪深两市');
+
+    // 2. 近 5 日同期均值：标题附带触发时口径
+    dispatcher.dispatch({
+      ...base,
+      message: '沪深两市快速放量（较近 5 日同期）：斜率 +4.50%/分，区间量比 1.85x',
+    });
+    expect(notifications[1].title).toBe('⚡ 快速放量 · 沪深两市（较近 5 日同期）');
+
+    // 3. 样本不足回退：标题附带回退口径
+    dispatcher.dispatch({
+      ...base,
+      direction: 'SHRINK',
+      slope: -3.6,
+      windowMultiple: 0.55,
+      message: '沪深两市快速缩量（基线回退：上一交易日）：斜率 -3.60%/分，区间量比 0.55x',
+    });
+    expect(notifications[2].title).toBe('📉 快速缩量 · 沪深两市（基线回退：上一交易日）');
+  });
+
+  it('dispatches polymorphic threshold alerts with null slope/multiple safely and preserves persisted metadata', () => {
+    const db = createMemoryDb();
+    const notifications: NativeNotificationRequest[] = [];
+    const broadcasts: AlertDispatchPayload[] = [];
+
+    const dispatcher = new AlertDispatcher({
+      database: db,
+      isMuted: () => false,
+      broadcastAlert: (p) => broadcasts.push(p),
+      sendNativeNotification: (req) => notifications.push(req),
+      allowSimulation: false,
+    });
+
+    const milestonePayload = dispatcher.dispatch({
+      symbol: 'MARKET_TOTAL',
+      name: '沪深两市',
+      tradeDate: '2026-12-25',
+      minuteIndex: 60,
+      eventType: 'MARKET_MILESTONE',
+      direction: null,
+      slope: null,
+      windowMultiple: null,
+      cumRatio: null,
+      ruleKey: 'MARKET_TOTAL:MARKET_MILESTONE:10000',
+      thresholdMeta: {
+        ruleType: 'MARKET_MILESTONE',
+        thresholdValue: 1e12,
+        actualValue: 1.005e12,
+        unit: 'CNY',
+        tone: 'up',
+      },
+      message: '沪深两市累计成交额突破 10000 亿（当前 10050 亿）',
+      createdAt: 1798165800000,
+    });
+
+    const priceBelowPayload = dispatcher.dispatch({
+      symbol: '588170.SH',
+      name: '科创半导体ETF',
+      tradeDate: '2026-12-25',
+      minuteIndex: 62,
+      eventType: 'PRICE_BELOW',
+      direction: null,
+      slope: null,
+      windowMultiple: null,
+      cumRatio: null,
+      ruleKey: '588170.SH:PRICE_BELOW:3.856',
+      thresholdMeta: {
+        ruleType: 'PRICE_BELOW',
+        thresholdValue: 3.856,
+        actualValue: 3.85,
+        unit: 'PRICE',
+        tone: 'down',
+      },
+      message: '科创半导体ETF价格下破 3.856（当前 3.850）',
+      createdAt: 1798165920000,
+    });
+
+    expect(milestonePayload.eventType).toBe('MARKET_MILESTONE');
+    expect(milestonePayload.slope).toBeNull();
+    expect(notifications[0].title).toBe('🎯 里程碑提醒 · 沪深两市');
+    expect(notifications[0].body).toContain('10000 亿');
+
+    expect(priceBelowPayload.eventType).toBe('PRICE_BELOW');
+    expect(notifications[1].title).toBe('📉 价格 · 价格下破 · 科创半导体ETF');
+    expect(notifications[1].body).toContain('3.856');
+
+    expect(broadcasts).toHaveLength(2);
+    expect(db.getTriggeredRuleKeys('2026-12-25')).toEqual(
+      expect.arrayContaining([
+        'MARKET_TOTAL:MARKET_MILESTONE:10000',
+        '588170.SH:PRICE_BELOW:3.856',
+      ])
+    );
+  });
 });

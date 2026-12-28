@@ -66,18 +66,20 @@ function makeSnapshot(params: {
   timestampMs: number;
   turnover: number;
   price?: number;
+  prevClose?: number;
+  changePct?: number;
   source?: ProviderId;
 }): QuoteSnapshot {
   return {
     symbol: params.symbol,
     name: params.name ?? params.symbol,
     price: params.price ?? 3550,
-    prevClose: 3500,
+    prevClose: params.prevClose ?? 3500,
     open: 3510,
     high: 3560,
     low: 3505,
     changeAmt: 50,
-    changePct: 1.43,
+    changePct: params.changePct ?? 1.43,
     volumeShares: 10_000_000,
     turnover: params.turnover,
     tradeDate: params.tradeDate,
@@ -2148,6 +2150,275 @@ describe('PollingScheduler', () => {
       // 65 -> 66 紧邻连续：准确落盘 40 亿单分钟增量
       expect(bar66?.cumTurnover).toBe(504e9);
       expect(bar66?.barTurnover).toBe(4e9);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('switches baselineMode to avg_5d in live/replay without extra network calls, avoids false degradation on missing yesterday, and filters 399006.SZ by source group', async () => {
+    const db = new AppDatabase(':memory:');
+    try {
+      const dates = ['2026-11-20', '2026-11-23', '2026-11-24', '2026-11-25'];
+      db.upsertTradingDays(dates.map((date) => ({ date, isOpen: true })));
+      db.setSetting('calendar.lastSyncedDate', '2026-11-25');
+
+      const allSymbols = ['000001.SH', '399106.SZ', '399001.SZ', '399006.SZ', '000680.SH'];
+      for (const sym of allSymbols) {
+        // 2 个更早的完整 tencent 历史日
+        db.upsertIntradayBars(
+          makeIntradayDay({ symbol: sym, tradeDate: '2026-11-20', barCount: 240, baseTurnoverPerMin: 1e9, source: 'tencent' }).bars
+        );
+        db.upsertIntradayBars(
+          makeIntradayDay({ symbol: sym, tradeDate: '2026-11-23', barCount: 240, baseTurnoverPerMin: 1e9, source: 'tencent' }).bars
+        );
+        // 昨日 2026-11-24：
+        // - 000001.SH / 399106.SZ 残缺仅 100 分钟（验证 avg_5d 不误降级）
+        // - 399006.SZ 为 eastmoney 异源完整日（验证 avg_5d 按 tx_sina 同源过滤且不误报 CROSS_SOURCE_SCOPE_MISMATCH）
+        if (sym === '399006.SZ') {
+          db.upsertIntradayBars(
+            makeIntradayDay({ symbol: sym, tradeDate: '2026-11-24', barCount: 240, baseTurnoverPerMin: 2e9, source: 'eastmoney' }).bars
+          );
+        } else if (sym === '000001.SH' || sym === '399106.SZ') {
+          db.upsertIntradayBars(
+            makeIntradayDay({ symbol: sym, tradeDate: '2026-11-24', barCount: 100, baseTurnoverPerMin: 2e9, source: 'tencent' }).bars
+          );
+        } else {
+          db.upsertIntradayBars(
+            makeIntradayDay({ symbol: sym, tradeDate: '2026-11-24', barCount: 240, baseTurnoverPerMin: 2e9, source: 'tencent' }).bars
+          );
+        }
+        // 今日 2026-11-25 完整 240 分钟（每分钟 1.3e9 → 相对近 2 日均值 1.0e9 为 +30% 放量；相对昨日 2.0e9 为 -35% 缩量）
+        db.upsertIntradayBars(
+          makeIntradayDay({ symbol: sym, tradeDate: '2026-11-25', barCount: 240, baseTurnoverPerMin: 1.3e9, source: 'tencent' }).bars
+        );
+      }
+      db.setSetting('post_close.reconciled', { tradeDate: '2026-11-25', symbols: allSymbols });
+
+      const nowMs = shanghaiToTimestampMs('2026-11-25', 16, 30, 0);
+      const intradaySpy = vi.fn(async () => []);
+      const primary = createFakeProvider('tencent', { fetchIntradayMinutes: intradaySpy });
+      const eastmoney = createFakeProvider('eastmoney', { fetchIntradayMinutes: intradaySpy });
+
+      const scheduler = new PollingScheduler({
+        database: db,
+        primarySnapshotProvider: primary,
+        secondarySnapshotProvider: createFakeProvider('sina'),
+        hithinkProvider: createFakeHithink({ configured: false }),
+        primaryIntradayProvider: primary,
+        secondaryIntradayProvider: eastmoney,
+        baselineMode: 'prev_day',
+        nowFn: () => nowMs,
+        sleepFn: async () => {},
+        backfillDelayMs: 0,
+      });
+
+      const prevState = await scheduler.tickOnce();
+      expect(prevState.status.baselineMode).toBe('prev_day');
+      expect(prevState.marketTotal.degraded).toBe(true);
+      expect(prevState.marketTotal.degradedReason).toBe('PREV_SERIES_INCOMPLETE');
+      const cybPrev = prevState.indices.find((i) => i.symbol === '399006.SZ');
+      expect(cybPrev?.degradedReason).toBe('CROSS_SOURCE_SCOPE_MISMATCH');
+
+      // 切换为 avg_5d 并立即刷新（无需新增分时请求）
+      intradaySpy.mockClear();
+      scheduler.updateBaselineMode('avg_5d');
+      const avgState = await scheduler.refreshNow();
+
+      expect(intradaySpy).not.toHaveBeenCalled();
+      expect(avgState.status.baselineMode).toBe('avg_5d');
+      expect(avgState.marketTotal.degraded).toBe(false);
+      expect(avgState.marketTotal.baselineMeta?.effectiveMode).toBe('avg_5d');
+      expect(avgState.marketTotal.baselineMeta?.sampleDays).toBe(2);
+      expect(avgState.marketTotal.metrics?.volumeState).toBe('EXPANDING');
+      expect(avgState.marketTotal.metrics?.cumRatioPct).toBeCloseTo(30, 4);
+      // prevSeries 仍保留昨日 100 根真实序列
+      expect(avgState.marketTotal.prevSeries).toHaveLength(100);
+
+      // 399006.SZ 仅使用 2 个 tx_sina 历史日均值，不误报 CROSS_SOURCE_SCOPE_MISMATCH，且 prevSeries 不被覆写
+      const cybAvg = avgState.indices.find((i) => i.symbol === '399006.SZ');
+      expect(cybAvg?.degraded).toBe(false);
+      expect(cybAvg?.baselineMeta?.effectiveMode).toBe('avg_5d');
+      expect(cybAvg?.baselineMeta?.sampleDays).toBe(2);
+      expect(cybAvg?.metrics?.cumRatioPct).toBeCloseTo(30, 4);
+      expect(cybAvg?.prevSeries[0]?.source).toBe('eastmoney');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('triggers threshold alerts even under calendarDegraded/missing prev baseline, skips disabled optional indices, and hydrates across restart', async () => {
+    const db = new AppDatabase(':memory:');
+    try {
+      // 无同花顺 API Key 且无昨日分时基线：calendarDegraded=true 且 status.degraded=true
+      db.upsertWatchlistItem({
+        symbol: '588170.SH',
+        name: '科创半导体ETF',
+        sortOrder: 0,
+        alertEnabled: true,
+        customThresholdsJson: JSON.stringify({
+          priceAbove: 3.856,
+          changePctAbove: 3.0,
+        }),
+      });
+
+      let nowMs = shanghaiToTimestampMs('2026-11-25', 10, 15, 0);
+      let shTurnover = 4800e8;
+      let szTurnover = 5000e8; // 合计 9800 亿
+      let shPrice = 3350;
+      let etfPrice = 3.82;
+      let etfChangePct = 1.5;
+
+      const primary = createFakeProvider('tencent', {
+        fetchIntradayMinutes: vi.fn(async (symbol) => [
+          makeIntradayDay({ symbol, tradeDate: '2026-11-25', barCount: 45, baseTurnoverPerMin: 2e9 }),
+        ]),
+        fetchBatchSnapshots: vi.fn(async (symbols) => {
+          const m = new Map<string, QuoteSnapshot>();
+          for (const s of symbols) {
+            if (s === '000001.SH') {
+              m.set(
+                s,
+                makeSnapshot({
+                  symbol: s,
+                  tradeDate: '2026-11-25',
+                  timestampMs: nowMs,
+                  price: shPrice,
+                  prevClose: 3340,
+                  changePct: ((shPrice - 3340) / 3340) * 100,
+                  turnover: shTurnover,
+                })
+              );
+            } else if (s === '399106.SZ') {
+              m.set(
+                s,
+                makeSnapshot({
+                  symbol: s,
+                  tradeDate: '2026-11-25',
+                  timestampMs: nowMs,
+                  turnover: szTurnover,
+                })
+              );
+            } else if (s === '588170.SH') {
+              m.set(
+                s,
+                makeSnapshot({
+                  symbol: s,
+                  name: '科创半导体ETF',
+                  tradeDate: '2026-11-25',
+                  timestampMs: nowMs,
+                  price: etfPrice,
+                  prevClose: 3.7635,
+                  changePct: etfChangePct,
+                  turnover: 12e8,
+                })
+              );
+            } else {
+              m.set(
+                s,
+                makeSnapshot({
+                  symbol: s,
+                  tradeDate: '2026-11-25',
+                  timestampMs: nowMs,
+                  price: 4100,
+                  prevClose: 4000,
+                  changePct: 2.5,
+                  turnover: 100e8,
+                })
+              );
+            }
+          }
+          return m;
+        }),
+      });
+
+      const triggered: AlertEventInput[] = [];
+      const scheduler = new PollingScheduler({
+        database: db,
+        primarySnapshotProvider: primary,
+        secondarySnapshotProvider: createFakeProvider('sina'),
+        hithinkProvider: createFakeHithink({ configured: false }),
+        primaryIntradayProvider: primary,
+        secondaryIntradayProvider: createFakeProvider('eastmoney'),
+        enabledOptionalIndices: [], // 000300.SH 未开启展示，不应参与判定
+        marketThresholds: {
+          turnoverMilestonesYi: [10000],
+          predictedAboveYi: null,
+          predictedBelowYi: null,
+        },
+        indexThresholds: {
+          '000001.SH': { enabled: true, priceAbove: 3400 },
+          '000300.SH': { enabled: true, priceAbove: 4050 }, // 未开启展示且未采集，禁止触发
+        },
+        nowFn: () => nowMs,
+        sleepFn: async () => {},
+        backfillDelayMs: 0,
+        onAlertTriggered: (ev) => {
+          triggered.push(ev);
+          db.insertAlertEvent(ev);
+        },
+      });
+
+      // 第 1 帧（ARMED）：calendarDegraded=true 且缺昨日基线
+      const st1 = await scheduler.tickOnce();
+      expect(st1.status.calendarDegraded).toBe(true);
+      expect(st1.status.degraded).toBe(true);
+      expect(triggered).toHaveLength(0);
+
+      // 第 2 帧：两市过 10050 亿、上证上破 3405、ETF 上破 3.860 & 涨幅 +3.2%
+      nowMs = shanghaiToTimestampMs('2026-11-25', 10, 15, 3);
+      shTurnover = 5050e8;
+      szTurnover = 5000e8;
+      shPrice = 3405;
+      etfPrice = 3.86;
+      etfChangePct = 3.2;
+      await scheduler.tickOnce();
+
+      expect(triggered.map((e) => e.ruleKey)).toEqual([
+        'MARKET_TOTAL:MARKET_MILESTONE:10000',
+        '000001.SH:PRICE_ABOVE:3400',
+        '588170.SH:PRICE_ABOVE:3.856',
+        '588170.SH:CHANGE_PCT_ABOVE:3',
+      ]);
+      // 确认未开启展示的可选指数 000300.SH 未触发
+      expect(triggered.some((e) => e.symbol === '000300.SH')).toBe(false);
+
+      // 模拟盘中重启：新建 PollingScheduler 复用同一 DB，先回落再上穿，水合应彻底阻止二次触发
+      const triggeredAfterRestart: AlertEventInput[] = [];
+      const restarted = new PollingScheduler({
+        database: db,
+        primarySnapshotProvider: primary,
+        secondarySnapshotProvider: createFakeProvider('sina'),
+        hithinkProvider: createFakeHithink({ configured: false }),
+        primaryIntradayProvider: primary,
+        secondaryIntradayProvider: createFakeProvider('eastmoney'),
+        enabledOptionalIndices: [],
+        marketThresholds: {
+          turnoverMilestonesYi: [10000],
+          predictedAboveYi: null,
+          predictedBelowYi: null,
+        },
+        indexThresholds: {
+          '000001.SH': { enabled: true, priceAbove: 3400 },
+        },
+        nowFn: () => nowMs,
+        sleepFn: async () => {},
+        backfillDelayMs: 0,
+        onAlertTriggered: (ev) => triggeredAfterRestart.push(ev),
+      });
+
+      nowMs = shanghaiToTimestampMs('2026-11-25', 10, 16, 0);
+      shPrice = 3390;
+      etfPrice = 3.83;
+      etfChangePct = 2.0;
+      await restarted.tickOnce();
+
+      nowMs = shanghaiToTimestampMs('2026-11-25', 10, 16, 3);
+      shPrice = 3410;
+      etfPrice = 3.87;
+      etfChangePct = 3.5;
+      await restarted.tickOnce();
+
+      expect(triggeredAfterRestart).toHaveLength(0);
     } finally {
       db.close();
     }

@@ -40,6 +40,7 @@ const DEFAULT_TIMER_API: ReplayTimerApi = {
 
 export function extractReplayParams(config: MonitorConfig): ReplayMonitorParams {
   return {
+    baselineMode: config.baselineMode,
     expandThresholdPct: config.expandThresholdPct,
     shrinkThresholdPct: config.shrinkThresholdPct,
     slopeWindow: config.slopeWindow,
@@ -438,6 +439,7 @@ export class InteractiveReplayController {
       database: this.db,
       tradeDate,
       stepIntervalMs: computeReplayStepIntervalMs(this.speed),
+      baselineMode: params.baselineMode,
       enabledCoreIndices: liveConfig.enabledCoreIndices,
       enabledOptionalIndices: liveConfig.enabledOptionalIndices,
       energyConfig: {
@@ -483,6 +485,7 @@ export class InteractiveReplayController {
     this.cumulativeAlertsByStep = cumulativeAlertsByStep;
     this.alertCountBySymbolByStep = alertCountBySymbolByStep;
     this.totalDayAlertCount = totalCount;
+    this.pendingRefresh = false;
   }
 
   private startTimer(): void {

@@ -1,4 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
+import {
+  getThresholdCategoryLabel,
+  isThresholdAlertEventType,
+  resolveThresholdAlertTone,
+} from '../../../core/thresholdAlertEngine';
 import { HUD_MINIMAL_WATCHLIST_LIMIT, MARKET_TOTAL_SYMBOL } from '../../../shared/constants';
 import type {
   AlertDirection,
@@ -13,6 +18,8 @@ import type {
 import { playAlertSound } from '../audio/alertSound';
 import { ZoomToast } from '../components/ZoomToast';
 import {
+  extractAlertBaselineTag,
+  formatBaselineCopy,
   formatClockTime,
   formatPhaseLabel,
   formatPrice,
@@ -24,6 +31,7 @@ import {
   getSignedToneClass,
   resolveSymbolChangePct,
   resolveSymbolPrice,
+  resolveSymbolStatusBadge,
   resolveSymbolTurnover,
 } from '../utils/format';
 
@@ -35,6 +43,54 @@ export function selectMinimalWatchlist(
   limit = HUD_MINIMAL_WATCHLIST_LIMIT
 ): SymbolEnergySnapshot[] {
   return items.slice(0, Math.max(0, limit));
+}
+
+export interface HudAlertPresentation {
+  pulseClass: string;
+  bannerClass: string;
+  summaryText: string;
+}
+
+/** 按多态告警事件类型解析 HUD 呼吸高亮样式与标准/极简横幅文案（兼容阈值提醒可空斜率字段） */
+export function resolveHudAlertPresentation(
+  activeAlert: AlertDispatchPayload | null
+): HudAlertPresentation {
+  if (!activeAlert) {
+    return { pulseClass: '', bannerClass: '', summaryText: '' };
+  }
+
+  const prefix = activeAlert.isReplay
+    ? '[回放] '
+    : activeAlert.isSimulated
+      ? '[模拟测试] '
+      : '';
+
+  if (isThresholdAlertEventType(activeAlert.eventType)) {
+    const tone =
+      activeAlert.thresholdMeta?.tone ?? resolveThresholdAlertTone(activeAlert.eventType);
+    const categoryLabel = getThresholdCategoryLabel(activeAlert.eventType);
+    return {
+      pulseClass: tone === 'down' ? 'pulse-threshold-down' : 'pulse-threshold-up',
+      bannerClass: tone === 'down' ? 'threshold-down' : 'threshold-up',
+      summaryText: `${prefix}${categoryLabel} · ${activeAlert.message}`,
+    };
+  }
+
+  const isSurge = activeAlert.direction === 'SURGE';
+  const baselineTag = extractAlertBaselineTag(activeAlert.message);
+  const hasMetrics =
+    typeof activeAlert.slope === 'number' &&
+    Number.isFinite(activeAlert.slope) &&
+    typeof activeAlert.windowMultiple === 'number' &&
+    Number.isFinite(activeAlert.windowMultiple);
+  const metricsSuffix = hasMetrics
+    ? ` (${formatSignedPct(activeAlert.slope, 2)}/分 · ${activeAlert.windowMultiple!.toFixed(2)}x)`
+    : '';
+  return {
+    pulseClass: isSurge ? 'pulse-surge' : 'pulse-shrink',
+    bannerClass: isSurge ? 'surge' : 'shrink',
+    summaryText: `${prefix}${activeAlert.name} · ${isSurge ? '急放' : '急缩'}${baselineTag ? ` · ${baselineTag}` : ''}${metricsSuffix}`,
+  };
 }
 
 export interface HudContentProps {
@@ -91,6 +147,8 @@ export function HudContent({
   const replay = status?.replay?.active ? status.replay : null;
   const isDegraded = Boolean(status?.degraded || status?.stale || total?.degraded);
   const volBadge = formatVolumeState(total?.metrics?.volumeState);
+  const baselineCopy = formatBaselineCopy(total?.baselineMeta);
+  const alertPresentation = resolveHudAlertPresentation(activeAlert);
   const isPostCloseReview =
     !replay &&
     status?.mode === 'REPLAY' &&
@@ -104,11 +162,7 @@ export function HudContent({
   );
   const opacityPct = Math.round((shell?.settings.hudOpacity ?? 0.9) * 100);
 
-  const pulseClass = activeAlert
-    ? activeAlert.direction === 'SURGE'
-      ? 'pulse-surge'
-      : 'pulse-shrink'
-    : '';
+  const pulseClass = alertPresentation.pulseClass;
 
   const statusDotClass = isDegraded
     ? 'warn'
@@ -196,6 +250,18 @@ export function HudContent({
                     {status?.stale ? '陈旧' : '降级'}
                   </span>
                 )}
+                {baselineCopy.badgeLabel && (
+                  <span
+                    className={`badge badge-compact ${baselineCopy.isFallback ? 'badge-warn' : 'badge-flat'}`}
+                    title={
+                      baselineCopy.isMultiDay && total?.baselineMeta?.sampleDates.length
+                        ? `均值样本日：${total.baselineMeta.sampleDates.join(' / ')}`
+                        : '本地完整历史日不足 2 日，自动回退上一交易日基线'
+                    }
+                  >
+                    {baselineCopy.badgeLabel}
+                  </span>
+                )}
                 <span className={`badge badge-compact badge-${volBadge.tone}`}>
                   {volBadge.label}
                 </span>
@@ -267,14 +333,12 @@ export function HudContent({
           {/* 告警横幅：底部悬浮叠加展示，避免挤出第 3 条个股 */}
           {activeAlert && (
             <div
-              className={`hud-alert-banner hud-alert-banner-minimal no-drag ${activeAlert.direction === 'SURGE' ? 'surge' : 'shrink'}`}
+              className={`hud-alert-banner hud-alert-banner-minimal no-drag ${alertPresentation.bannerClass}`}
               onClick={() => onOpenDetail({ symbol: activeAlert.symbol, tab: 'alerts' })}
               title="点击查看异动事件流"
             >
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {activeAlert.isReplay ? '[回放] ' : activeAlert.isSimulated ? '[模拟测试] ' : ''}
-                {activeAlert.name} · {activeAlert.direction === 'SURGE' ? '急放' : '急缩'} (
-                {formatSignedPct(activeAlert.slope, 2)}/分 · {activeAlert.windowMultiple.toFixed(2)}x)
+                {alertPresentation.summaryText}
               </span>
               {activeAlert.muted && <span className="badge badge-compact badge-warn">静音</span>}
             </div>
@@ -416,9 +480,21 @@ export function HudContent({
         >
           <div className="hud-hero-top">
             <span className="hud-hero-label">沪深两市总成交额（沪+深，不含北证）</span>
-            <div style={{ display: 'flex', gap: '4px' }}>
+            <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
               {isDegraded && (
                 <span className="badge badge-warn">{status?.stale ? '陈旧' : '降级'}</span>
+              )}
+              {baselineCopy.badgeLabel && (
+                <span
+                  className={`badge badge-compact ${baselineCopy.isFallback ? 'badge-warn' : 'badge-flat'}`}
+                  title={
+                    baselineCopy.isMultiDay && total?.baselineMeta?.sampleDates.length
+                      ? `均值样本日：${total.baselineMeta.sampleDates.join(' / ')}`
+                      : '本地完整历史日不足 2 日，自动回退上一交易日基线'
+                  }
+                >
+                  {baselineCopy.badgeLabel}
+                </span>
               )}
               <span className={`badge badge-${volBadge.tone}`}>{volBadge.label}</span>
             </div>
@@ -455,14 +531,16 @@ export function HudContent({
                 const price = resolveSymbolPrice(item);
                 const pct = resolveSymbolChangePct(item);
                 const turnover = resolveSymbolTurnover(item);
-                const badge = formatVolumeState(item.metrics?.volumeState);
+                const statusBadge = resolveSymbolStatusBadge(item, {
+                  stale: Boolean(status?.stale),
+                });
                 const toneClass = getSignedToneClass(pct);
                 return (
                   <div
                     key={item.symbol}
                     className="hud-quote-row"
                     onClick={() => onOpenDetail({ symbol: item.symbol, tab: 'chart' })}
-                    title={`点击查看 ${item.name} 分时对比图`}
+                    title={`点击查看 ${item.name}${item.scope ? ` (${item.scope})` : ''} 分时对比图`}
                   >
                     <div className="hud-quote-name">
                       <span className="quote-title">{item.name}</span>
@@ -473,8 +551,11 @@ export function HudContent({
                     <span className="hud-quote-turn">
                       {turnover !== null ? formatTurnover(turnover) : '降级'}
                     </span>
-                    <span className={`badge badge-compact badge-${item.degraded && turnover === null ? 'warn' : badge.tone}`}>
-                      {item.degraded && turnover === null ? '降级' : badge.label}
+                    <span
+                      className={`badge badge-compact ${statusBadge.badgeClass}`}
+                      title={statusBadge.title}
+                    >
+                      {statusBadge.label}
                     </span>
                   </div>
                 );
@@ -517,7 +598,9 @@ export function HudContent({
                   const price = resolveSymbolPrice(item);
                   const pct = resolveSymbolChangePct(item);
                   const turnover = resolveSymbolTurnover(item);
-                  const badge = formatVolumeState(item.metrics?.volumeState);
+                  const statusBadge = resolveSymbolStatusBadge(item, {
+                    stale: Boolean(status?.stale),
+                  });
                   const toneClass = getSignedToneClass(pct);
                   return (
                     <div
@@ -536,9 +619,10 @@ export function HudContent({
                         {turnover !== null ? formatTurnover(turnover) : '降级'}
                       </span>
                       <span
-                        className={`badge badge-compact badge-${item.degraded && turnover === null ? 'warn' : badge.tone}`}
+                        className={`badge badge-compact ${statusBadge.badgeClass}`}
+                        title={statusBadge.title}
                       >
-                        {item.degraded && turnover === null ? '降级' : badge.label}
+                        {statusBadge.label}
                       </span>
                     </div>
                   );
@@ -551,14 +635,12 @@ export function HudContent({
         {/* 呼吸告警即时横幅 */}
         {activeAlert && (
           <div
-            className={`hud-alert-banner no-drag ${activeAlert.direction === 'SURGE' ? 'surge' : 'shrink'}`}
+            className={`hud-alert-banner no-drag ${alertPresentation.bannerClass}`}
             onClick={() => onOpenDetail({ symbol: activeAlert.symbol, tab: 'alerts' })}
             title="点击查看异动事件流"
           >
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {activeAlert.isReplay ? '[回放] ' : activeAlert.isSimulated ? '[模拟测试] ' : ''}
-              {activeAlert.name} · {activeAlert.direction === 'SURGE' ? '急放' : '急缩'} (
-              {formatSignedPct(activeAlert.slope, 2)}/分 · {activeAlert.windowMultiple.toFixed(2)}x)
+              {alertPresentation.summaryText}
             </span>
             {activeAlert.muted && <span className="badge badge-warn">静音</span>}
           </div>
@@ -691,7 +773,7 @@ export function HudView() {
       }, PULSE_DURATION_MS);
 
       // 仅由常驻 HUD 窗口统一发声，避免与详情浮层重复叠音；静音时不发声
-      void playAlertSound(payload.direction, payload.muted);
+      void playAlertSound(payload, payload.muted);
     });
 
     return () => {

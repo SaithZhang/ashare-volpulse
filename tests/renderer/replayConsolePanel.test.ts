@@ -157,6 +157,7 @@ function makeReplayState(overrides?: Partial<ReplaySessionState>): ReplaySession
     finished: true,
     triggerReason: 'load',
     params: {
+      baselineMode: 'prev_day',
       expandThresholdPct: 5,
       shrinkThresholdPct: -5,
       slopeWindow: 5,
@@ -432,5 +433,148 @@ describe('ReplayConsolePanel helpers and UI', () => {
     const html = renderConsole({ replayState: emptyState });
     expect(html).toContain('暂无可用回放数据');
     expect(html).toContain('本地 SQLite 暂无已录制分钟数据');
+  });
+
+  it('updates symbol header quadrant badge dynamically across replay steps while keeping MARKET_TOTAL and 09:25 free of quadrants', () => {
+    const baseState = makeReplayState();
+    const baseMarket = baseState.marketState!;
+    const baseIndex = baseMarket.indices[0];
+
+    // 1. 推进到分钟 20：放量上涨
+    const step20State = makeReplayState({
+      stepIndex: 21,
+      currentTimeLabel: '09:50',
+      finished: false,
+      marketState: {
+        ...baseMarket,
+        indices: [
+          {
+            ...baseIndex,
+            quote: { ...baseIndex.quote!, price: 3340, prevClose: 3300, changePct: 1.21 },
+            metrics: {
+              minuteIndex: 20,
+              elapsedSeconds: 60,
+              todayCumTurnover: 1.5e11,
+              prevAlignedCumTurnover: 1.2e11,
+              cumDiff: 0.3e11,
+              cumRatio: 0.25,
+              cumRatioPct: 25,
+              predictedFullDayTurnover: 7.5e11,
+              volumeState: 'EXPANDING',
+              slope: 1.1,
+              windowMultiple: 1.3,
+              windowDeviationPct: 30,
+              slopeWindow: 5,
+            },
+          },
+        ],
+      },
+    });
+    const htmlStep20 = renderConsole({ replayState: step20State, selectedSymbol: '000001.SH' });
+    expect(htmlStep20).toContain('badge badge-vp-expanding-up">放量上涨</span>');
+
+    // 2. 推进到分钟 150：缩量下跌
+    const step150State = makeReplayState({
+      stepIndex: 151,
+      currentTimeLabel: '13:30',
+      finished: false,
+      marketState: {
+        ...baseMarket,
+        indices: [
+          {
+            ...baseIndex,
+            quote: { ...baseIndex.quote!, price: 3260, prevClose: 3300, changePct: -1.21 },
+            metrics: {
+              minuteIndex: 150,
+              elapsedSeconds: 60,
+              todayCumTurnover: 4.5e11,
+              prevAlignedCumTurnover: 5.5e11,
+              cumDiff: -1.0e11,
+              cumRatio: -0.18,
+              cumRatioPct: -18,
+              predictedFullDayTurnover: 6.0e11,
+              volumeState: 'SHRINKING',
+              slope: -1.4,
+              windowMultiple: 0.72,
+              windowDeviationPct: -28,
+              slopeWindow: 5,
+            },
+          },
+        ],
+      },
+    });
+    const htmlStep150 = renderConsole({ replayState: step150State, selectedSymbol: '000001.SH' });
+    expect(htmlStep150).toContain('badge badge-vp-shrinking-down">缩量下跌</span>');
+    expect(htmlStep150).not.toContain('放量上涨');
+
+    // 3. 沪深两市总成交额头部始终不展示四象限
+    const htmlMarketTotal = renderConsole({
+      replayState: step20State,
+      selectedSymbol: MARKET_TOTAL_SYMBOL,
+    });
+    expect(htmlMarketTotal).not.toContain('放量上涨');
+    expect(htmlMarketTotal).not.toContain('缩量下跌');
+    expect(htmlMarketTotal).toContain('badge badge-up">放量</span>');
+  });
+
+  it('renders baseline selector in replay tuning drawer and updates comparison copy for avg_5d and fallback', () => {
+    const avgState = makeReplayState({
+      params: {
+        ...makeReplayState().params,
+        baselineMode: 'avg_5d',
+      },
+      isCustomParams: true,
+      alerts: [
+        makeReplayAlert({
+          message: `${REPLAY_ALERT_PREFIX} 沪深两市快速放量（较近 4 日同期）：斜率 +4.52%/分，区间量比 1.92x`,
+        }),
+      ],
+      marketState: {
+        ...makeDashboardState(),
+        marketTotal: {
+          ...makeDashboardState().marketTotal,
+          baselineMeta: {
+            requestedMode: 'avg_5d',
+            effectiveMode: 'avg_5d',
+            targetDays: 5,
+            sampleDays: 4,
+            fallbackToPrevDay: false,
+            sampleDates: ['2026-11-24', '2026-11-23', '2026-11-20', '2026-11-19'],
+          },
+        },
+      },
+    });
+    const avgHtml = renderConsole({ replayState: avgState, paramsOpen: true });
+    expect(avgHtml).toContain('对比基线');
+    expect(avgHtml).toContain('上一交易日');
+    expect(avgHtml).toContain('近 5 日同期均值');
+    expect(avgHtml).toContain('较近 4 日同期');
+    expect(avgHtml).toContain('badge-compact badge-flat">较近 4 日同期</span>');
+    expect(avgHtml).toContain('2026-11-25 (较近 4 日同期)');
+    expect(avgHtml).not.toContain('(无昨日基线 · 降级)');
+    expect(avgHtml).not.toContain('较基线日同期');
+
+    const fbState = makeReplayState({
+      params: {
+        ...makeReplayState().params,
+        baselineMode: 'avg_5d',
+      },
+      marketState: {
+        ...makeDashboardState(),
+        marketTotal: {
+          ...makeDashboardState().marketTotal,
+          baselineMeta: {
+            requestedMode: 'avg_5d',
+            effectiveMode: 'prev_day',
+            targetDays: 5,
+            sampleDays: 1,
+            fallbackToPrevDay: true,
+            sampleDates: ['2026-11-24'],
+          },
+        },
+      },
+    });
+    const fbHtml = renderConsole({ replayState: fbState });
+    expect(fbHtml).toContain('基线回退：上一交易日');
   });
 });

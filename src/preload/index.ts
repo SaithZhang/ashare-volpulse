@@ -29,12 +29,6 @@ const api: PreloadApi = {
   getDatabaseRetentionStats: () => ipcRenderer.invoke(IPC_CHANNELS.DB_GET_RETENTION_STATS),
 
   getMarketState: () => ipcRenderer.invoke(IPC_CHANNELS.MARKET_GET_STATE),
-  getSectorFlow: (code) => ipcRenderer.invoke(IPC_CHANNELS.SECTOR_GET, code),
-  onSectorUpdated: (listener) => {
-    const handler = () => listener();
-    ipcRenderer.on(IPC_CHANNELS.SECTOR_UPDATED, handler);
-    return () => { ipcRenderer.removeListener(IPC_CHANNELS.SECTOR_UPDATED, handler); };
-  },
   refreshMarketNow: () => ipcRenderer.invoke(IPC_CHANNELS.MARKET_REFRESH_NOW),
   searchTickers: (keyword: string, limit?: number) =>
     ipcRenderer.invoke(IPC_CHANNELS.TICKER_SEARCH, keyword, limit),

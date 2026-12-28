@@ -6,7 +6,13 @@ import {
   type EnergyChartDataset,
 } from '../../../shared/chartData';
 import { isExchangeFundSymbol } from '../../../shared/constants';
-import { formatSignedPct, formatTurnover, getSignedToneColor } from '../utils/format';
+import {
+  formatBaselineCopy,
+  formatSignedPct,
+  formatTurnover,
+  formatVolumePriceQuadrant,
+  getSignedToneColor,
+} from '../utils/format';
 
 export interface AxisUnitScale {
   divisor: number;
@@ -138,7 +144,8 @@ export function buildEnergyChartOption(dataset: EnergyChartDataset): EChartsCore
     }
   }
 
-  // 09:25 集合竞价锚点标记（今昨同在 x=0 且高度接近，仅给今竞价画偏移文字标签防止重叠，Tooltip 展示完整今昨竞价）
+  const baselineCopy = formatBaselineCopy(dataset.baselineMeta);
+  // 09:25 集合竞价锚点标记（今/对比基线同在 x=0 且高度接近，仅给今竞价画偏移文字标签防止重叠，Tooltip 展示完整竞价）
   const auctionTodayScaled = scaleCum(dataset.todayAuctionTurnover);
   const auctionPrevScaled = scaleCum(dataset.prevAuctionTurnover);
   const auctionMarkData: Array<{
@@ -157,7 +164,7 @@ export function buildEnergyChartOption(dataset: EnergyChartDataset): EChartsCore
   }
   if (auctionPrevScaled !== null) {
     auctionMarkData.push({
-      name: '昨竞价',
+      name: baselineCopy.isMultiDay ? '均值竞价' : '昨竞价',
       coord: [0, auctionPrevScaled],
       itemStyle: { color: '#8b949e' },
       label: { show: false },
@@ -196,10 +203,10 @@ export function buildEnergyChartOption(dataset: EnergyChartDataset): EChartsCore
       textStyle: { color: '#8b949e', fontSize: 11 },
       data: [
         '今日累计',
-        '昨日累计',
+        baselineCopy.chartCumLegend,
         ...(hasPrice ? [dataset.priceSeriesName] : []),
         '今日1m增量',
-        '昨日1m增量',
+        baselineCopy.chartBarLegend,
         marginalLegendName,
       ],
     },
@@ -235,12 +242,13 @@ export function buildEnergyChartOption(dataset: EnergyChartDataset): EChartsCore
         const pBar = dataset.prevBar[slotIndex];
         const marginalDevVal = dataset.marginalDevSeries[slotIndex];
         const slopeVal = dataset.slopeSeries[slotIndex];
+        const quadrantVal = slotIndex > 0 ? (dataset.quadrantSeries?.[slotIndex] ?? null) : null;
 
         const lines: string[] = [
           `<div style="font-weight:600;margin-bottom:4px;">${safeName} · ${timeLabel}</div>`,
         ];
         lines.push(`<div>今日累计：<b>${formatTurnover(tCum)}</b></div>`);
-        lines.push(`<div>昨日同期：${formatTurnover(pCum)}</div>`);
+        lines.push(`<div>${baselineCopy.tooltipBaselineLabel}：${formatTurnover(pCum)}</div>`);
         if (diff !== null && pct !== null) {
           const color = getSignedToneColor(pct);
           const sign = diff > 0 ? '+' : diff < 0 ? '-' : '';
@@ -252,9 +260,15 @@ export function buildEnergyChartOption(dataset: EnergyChartDataset): EChartsCore
           const priceDigits = isExchangeFundSymbol(dataset.symbol) ? 3 : 2;
           lines.push(`<div>${safePriceName}：<b>${priceVal.toFixed(priceDigits)}</b></div>`);
         }
+        if (quadrantVal !== null) {
+          const qMeta = formatVolumePriceQuadrant(quadrantVal);
+          lines.push(
+            `<div style="margin-top:2px;">量价状态：<span style="display:inline-block;padding:0 5px;border-radius:999px;font-size:10px;font-weight:600;line-height:1.5;background:${qMeta.bgColor};color:${qMeta.textColor};border:1px solid ${qMeta.borderColor};">${qMeta.label}</span></div>`
+          );
+        }
         if (slotIndex > 0) {
           lines.push(
-            `<div style="margin-top:3px;border-top:1px solid rgba(139,148,158,0.2);padding-top:3px;">1m 增量：今 ${formatTurnover(tBar)} / 昨 ${formatTurnover(pBar)}</div>`
+            `<div style="margin-top:3px;border-top:1px solid rgba(139,148,158,0.2);padding-top:3px;">1m 增量：今 ${formatTurnover(tBar)} / ${baselineCopy.tooltipBarShortLabel} ${formatTurnover(pBar)}</div>`
           );
           if (marginalDevVal !== null) {
             const mc = getSignedToneColor(marginalDevVal);
@@ -496,9 +510,9 @@ export function buildEnergyChartOption(dataset: EnergyChartDataset): EChartsCore
           data: [{ xAxis: LUNCH_DIVIDER_SLOT }],
         },
       },
-      // 昨日同期累计成交额虚线
+      // 对比基线累计成交额虚线（默认昨日累计；均值模式为近 N 日均值累计）
       {
-        name: '昨日累计',
+        name: baselineCopy.chartCumLegend,
         type: 'line',
         xAxisIndex: 0,
         yAxisIndex: 0,
@@ -526,9 +540,9 @@ export function buildEnergyChartOption(dataset: EnergyChartDataset): EChartsCore
             },
           ]
         : []),
-      // 下图：昨日 1 分钟增量柱
+      // 下图：对比基线 1 分钟增量柱
       {
-        name: '昨日1m增量',
+        name: baselineCopy.chartBarLegend,
         type: 'bar',
         xAxisIndex: 1,
         yAxisIndex: 2,

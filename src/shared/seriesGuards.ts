@@ -1,7 +1,7 @@
-import type { SymbolMinuteBar } from '../core';
+import { resolveCybScopeGroup, type CybScopeGroup, type SymbolMinuteBar } from '../core';
 import type { IntradayBarRow, QuoteSnapshot } from './types';
 
-export type CybScopeGroup = 'tx_sina' | 'em_hithink';
+export type { CybScopeGroup };
 
 /**
  * 创业板指（399006.SZ）口径分组（docs/DATA_SOURCES.md §2.2）：
@@ -9,9 +9,46 @@ export type CybScopeGroup = 'tx_sina' | 'em_hithink';
  * - 东财与同花顺口径一致（含扩展统计口径，较腾讯/新浪高约 +1.13%）
  */
 export function getCybScopeGroup(source: string | null | undefined): CybScopeGroup | null {
-  if (source === 'tencent' || source === 'sina') return 'tx_sina';
-  if (source === 'eastmoney' || source === 'hithink') return 'em_hithink';
-  return null;
+  return resolveCybScopeGroup(source);
+}
+
+/**
+ * 解析 399006.SZ 当日生效行情（实时快照 + 今日分时）的口径组及自身是否存在跨口径冲突。
+ */
+export function resolveActiveCybScopeGroup(params: {
+  symbol: string;
+  todayBars: readonly Pick<IntradayBarRow, 'source'>[];
+  liveSnap: Pick<QuoteSnapshot, 'source'> | null;
+}): { group: CybScopeGroup | null; conflict: boolean } {
+  if (params.symbol !== '399006.SZ') {
+    return { group: null, conflict: false };
+  }
+  const groups = new Set<CybScopeGroup>();
+  let hasUnknownSource = false;
+  for (const bar of params.todayBars) {
+    const g = getCybScopeGroup(bar.source);
+    if (g) {
+      groups.add(g);
+    } else if (bar.source) {
+      hasUnknownSource = true;
+    }
+  }
+  if (params.liveSnap) {
+    const g = getCybScopeGroup(params.liveSnap.source);
+    if (g) {
+      groups.add(g);
+    } else if (params.liveSnap.source) {
+      hasUnknownSource = true;
+    }
+  }
+  if (groups.size > 1 || (hasUnknownSource && groups.size > 0)) {
+    return { group: null, conflict: true };
+  }
+  if (hasUnknownSource) {
+    return { group: null, conflict: false };
+  }
+  const [only] = [...groups];
+  return { group: only ?? null, conflict: false };
 }
 
 /**

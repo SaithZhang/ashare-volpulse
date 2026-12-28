@@ -2,7 +2,7 @@
  * 领域与系统常量（严格对齐 docs/PLAN.md 与 docs/DATA_SOURCES.md）
  */
 
-import type { ReplayMonitorParams } from './types';
+import type { BaselineMode, ReplayMonitorParams } from './types';
 
 export const MARKET_TOTAL_SYMBOL = 'MARKET_TOTAL';
 
@@ -91,6 +91,29 @@ export const OPTIONAL_INDEX_SYMBOLS = [
 ] as const;
 
 export type OptionalIndexSymbol = (typeof OPTIONAL_INDEX_SYMBOLS)[number];
+
+/** 可在设置页独立展示与配置阈值提醒的受管指数元数据（核心 4 只 + 可选 4 只） */
+export const MANAGED_DISPLAY_INDICES: readonly CoreIndexMeta[] = [
+  ...CORE_INDICES,
+  ...OPTIONAL_INDICES,
+] as const;
+
+export const MANAGED_DISPLAY_INDEX_SYMBOLS = [
+  ...CORE_INDEX_SYMBOLS,
+  ...OPTIONAL_INDEX_SYMBOLS,
+] as const;
+
+export type ManagedDisplayIndexSymbol = (typeof MANAGED_DISPLAY_INDEX_SYMBOLS)[number];
+
+/** 阈值提醒配置与校验边界常量 */
+export const YI_IN_CNY = 1e8;
+export const MAX_MARKET_MILESTONES = 20;
+export const MAX_THRESHOLD_AMOUNT_YI = 1_000_000;
+export const MAX_THRESHOLD_PRICE = 1_000_000;
+export const MAX_THRESHOLD_PRICE_DECIMALS = 4;
+export const MAX_THRESHOLD_CHANGE_PCT = 100;
+/** 两市全天预测成交额阈值规则解禁分钟索引（minuteIndex = 30 对应 10:00） */
+export const PREDICTED_THRESHOLD_UNLOCK_MINUTE_INDEX = 30;
 
 /** 盘中行情采集默认必拉取的 5 只基础指数（含深证综指用于两市总成交额聚合） */
 export const MONITORED_INDEX_SYMBOLS = [
@@ -313,6 +336,10 @@ export const DEFAULT_AUTO_CHECK_UPDATE = true;
 /** 可选滚动斜率窗口（分钟） */
 export const ALLOWED_SLOPE_WINDOWS = [3, 5, 10] as const;
 
+/** 可选能量对比基线模式 */
+export const ALLOWED_BASELINE_MODES: readonly BaselineMode[] = ['prev_day', 'avg_5d'] as const;
+export const DEFAULT_BASELINE_MODE: BaselineMode = 'prev_day';
+
 /** 桌面外壳默认参数 */
 export const DEFAULT_HUD_OPACITY = 0.9;
 export const MIN_HUD_OPACITY = 0.3;
@@ -386,6 +413,7 @@ export function areReplayParamsEqual(
   b: ReplayMonitorParams
 ): boolean {
   return (
+    a.baselineMode === b.baselineMode &&
     a.expandThresholdPct === b.expandThresholdPct &&
     a.shrinkThresholdPct === b.shrinkThresholdPct &&
     a.slopeWindow === b.slopeWindow &&

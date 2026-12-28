@@ -1,6 +1,8 @@
 import {
+  ALLOWED_BASELINE_MODES,
   ALLOWED_SLOPE_WINDOWS,
   CORE_INDEX_SYMBOLS,
+  DEFAULT_BASELINE_MODE,
   DEFAULT_POLLING_INTERVAL_SEC,
   MAX_POLLING_INTERVAL_SEC,
   MIN_POLLING_INTERVAL_SEC,
@@ -8,11 +10,22 @@ import {
   normalizeEnabledCoreIndices,
   normalizeEnabledOptionalIndices,
 } from '../../shared/constants';
-import type { AlertMatchModeType, MonitorConfig, SlopeWindowOption } from '../../shared/types';
+import {
+  DEFAULT_MARKET_THRESHOLD_RULES,
+  sanitizeIndexThresholdRules,
+  sanitizeMarketThresholdRules,
+} from '../../shared/thresholdRules';
+import type {
+  AlertMatchModeType,
+  BaselineMode,
+  MonitorConfig,
+  SlopeWindowOption,
+} from '../../shared/types';
 import type { AppDatabase } from './database';
 
 export const DEFAULT_MONITOR_CONFIG: MonitorConfig = {
   pollingIntervalSec: DEFAULT_POLLING_INTERVAL_SEC,
+  baselineMode: DEFAULT_BASELINE_MODE,
   expandThresholdPct: 5,
   shrinkThresholdPct: -5,
   slopeWindow: 5,
@@ -25,6 +38,12 @@ export const DEFAULT_MONITOR_CONFIG: MonitorConfig = {
   cooldownMinutes: 5,
   enabledCoreIndices: [...CORE_INDEX_SYMBOLS],
   enabledOptionalIndices: [],
+  marketThresholds: {
+    turnoverMilestonesYi: [],
+    predictedAboveYi: null,
+    predictedBelowYi: null,
+  },
+  indexThresholds: {},
 };
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number, digits = 2): number {
@@ -51,6 +70,13 @@ function normalizeMatchMode(value: unknown, fallback: AlertMatchModeType): Alert
   return value === 'AND' || value === 'OR' ? value : fallback;
 }
 
+function normalizeBaselineMode(value: unknown, fallback: BaselineMode): BaselineMode {
+  if (typeof value === 'string' && (ALLOWED_BASELINE_MODES as readonly string[]).includes(value)) {
+    return value as BaselineMode;
+  }
+  return fallback;
+}
+
 /** 校验并规范化监控与告警全局配置 */
 export function sanitizeMonitorConfig(
   raw: Partial<MonitorConfig> | null | undefined,
@@ -67,6 +93,7 @@ export function sanitizeMonitorConfig(
         0
       )
     ),
+    baselineMode: normalizeBaselineMode(src.baselineMode, base.baselineMode),
     expandThresholdPct: clampNumber(src.expandThresholdPct, 0.5, 100, base.expandThresholdPct, 1),
     shrinkThresholdPct: clampNegative(src.shrinkThresholdPct, -100, -0.5, base.shrinkThresholdPct, 1),
     slopeWindow: normalizeSlopeWindow(src.slopeWindow, base.slopeWindow),
@@ -107,6 +134,11 @@ export function sanitizeMonitorConfig(
     enabledOptionalIndices: Array.isArray(src.enabledOptionalIndices)
       ? normalizeEnabledOptionalIndices(src.enabledOptionalIndices)
       : normalizeEnabledOptionalIndices(base.enabledOptionalIndices),
+    marketThresholds: sanitizeMarketThresholdRules(
+      src.marketThresholds,
+      base.marketThresholds ?? DEFAULT_MARKET_THRESHOLD_RULES
+    ),
+    indexThresholds: sanitizeIndexThresholdRules(src.indexThresholds, base.indexThresholds ?? {}),
   };
 }
 

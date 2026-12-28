@@ -12,6 +12,7 @@ import type {
   WatchlistItemRow,
 } from '../../../shared/types';
 import {
+  formatBaselineCopy,
   formatClockTime,
   formatPhaseLabel,
   formatPrice,
@@ -22,18 +23,22 @@ import {
   getSignedToneClass,
   resolveSymbolChangePct,
   resolveSymbolPrice,
+  resolveSymbolStatusBadge,
   resolveSymbolTurnover,
 } from '../utils/format';
 import { ZoomToast } from '../components/ZoomToast';
 import { AlertsPanel, type AlertHistoryScope } from './AlertsPanel';
 import { EnergyDualChart } from './EnergyDualChart';
-import { SectorPanel } from './SectorPanel';
 import {
   ReplayConsolePanel,
   shouldShowPostCloseReplayGuide,
   type ReplayLaunchRequest,
 } from './ReplayConsolePanel';
-import { SettingsPanel } from './SettingsPanel';
+import {
+  DEFAULT_SETTINGS_SUBPAGE,
+  SettingsPanel,
+  type SettingsSubPage,
+} from './SettingsPanel';
 import { UpdateBanner } from './UpdateBanner';
 import { UpdateChangelogModal } from './UpdateChangelogModal';
 import { WatchlistPanel } from './WatchlistPanel';
@@ -49,6 +54,8 @@ export function DetailView() {
   const [alertsLoadedScopeKey, setAlertsLoadedScopeKey] = useState<string | null>(null);
   const [alertScope, setAlertScope] = useState<AlertHistoryScope>('today');
   const [activeTab, setActiveTab] = useState<DetailTab>('chart');
+  const [activeSettingsSubPage, setActiveSettingsSubPage] =
+    useState<SettingsSubPage>(DEFAULT_SETTINGS_SUBPAGE);
   const [selectedSymbol, setSelectedSymbol] = useState<string>(MARKET_TOTAL_SYMBOL);
   const [replayLaunchRequest, setReplayLaunchRequest] = useState<ReplayLaunchRequest | null>(null);
   const [pendingCleanupPromptSeq, setPendingCleanupPromptSeq] = useState<number>(0);
@@ -124,6 +131,7 @@ export function DetailView() {
       if (next.cleanupPromptSeq > lastCleanupPromptSeqRef.current) {
         lastCleanupPromptSeqRef.current = next.cleanupPromptSeq;
         setActiveTab('settings');
+        setActiveSettingsSubPage('system');
         setPendingCleanupPromptSeq(next.cleanupPromptSeq);
       }
 
@@ -395,6 +403,15 @@ export function DetailView() {
       : selectedSnapshot?.degradedReason ?? null;
 
   const volBadge = formatVolumeState(metrics?.volumeState);
+  const activeBaselineMeta =
+    selectedSymbol === MARKET_TOTAL_SYMBOL
+      ? market?.marketTotal.baselineMeta ?? null
+      : selectedSnapshot?.baselineMeta ?? null;
+  const baselineCopy = formatBaselineCopy(activeBaselineMeta);
+  const symbolStatusBadge =
+    selectedSymbol === MARKET_TOTAL_SYMBOL
+      ? null
+      : resolveSymbolStatusBadge(selectedSnapshot, { stale: Boolean(market?.status.stale) });
   const todayAlertsCount = activeTradeDate
     ? alerts.filter((item) => item.tradeDate === activeTradeDate).length
     : 0;
@@ -436,15 +453,6 @@ export function DetailView() {
             >
               分时能量
             </button>
-            {!replay && (
-              <button
-                type="button"
-                className={`tab-btn ${activeTab === 'sectors' ? 'active' : ''}`}
-                onClick={() => setActiveTab('sectors')}
-              >
-                板块资金
-              </button>
-            )}
             <button
               type="button"
               className={`tab-btn ${activeTab === 'replay' ? 'active' : ''}`}
@@ -495,7 +503,7 @@ export function DetailView() {
           </div>
         </header>
 
-        <main className="detail-body">
+        <main className={`detail-body ${activeTab === 'settings' ? 'detail-body-settings' : ''}`}>
           {activeTab === 'chart' && (
             <>
               <UpdateBanner
@@ -560,12 +568,35 @@ export function DetailView() {
                     )}
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    {targetDegraded && (
-                      <span className="badge badge-warn" title={targetDegradedReason ?? ''}>
-                        降级
+                    {baselineCopy.badgeLabel && (
+                      <span
+                        className={`badge ${baselineCopy.isFallback ? 'badge-warn' : 'badge-flat'}`}
+                        title={
+                          baselineCopy.isMultiDay && activeBaselineMeta?.sampleDates.length
+                            ? `均值样本日：${activeBaselineMeta.sampleDates.join(' / ')}`
+                            : '本地完整历史日不足 2 日，自动回退上一交易日基线'
+                        }
+                      >
+                        {baselineCopy.badgeLabel}
                       </span>
                     )}
-                    <span className={`badge badge-${volBadge.tone}`}>{volBadge.label}</span>
+                    {symbolStatusBadge ? (
+                      <span
+                        className={`badge ${symbolStatusBadge.badgeClass}`}
+                        title={symbolStatusBadge.title}
+                      >
+                        {symbolStatusBadge.label}
+                      </span>
+                    ) : (
+                      <>
+                        {targetDegraded && (
+                          <span className="badge badge-warn" title={targetDegradedReason ?? ''}>
+                            降级
+                          </span>
+                        )}
+                        <span className={`badge badge-${volBadge.tone}`}>{volBadge.label}</span>
+                      </>
+                    )}
                     <button
                       type="button"
                       className="btn btn-sm"
@@ -586,7 +617,7 @@ export function DetailView() {
                     </div>
                   </div>
                   <div className="metric-item">
-                    <div className="metric-label">较昨日同期</div>
+                    <div className="metric-label">{baselineCopy.comparisonLabel}</div>
                     <div
                       className={`metric-value ${getSignedToneClass(metrics?.cumRatioPct)}`}
                     >
@@ -644,12 +675,19 @@ export function DetailView() {
                   symbol={selectedSymbol}
                   alerts={alerts}
                   slopeWindow={metrics?.slopeWindow ?? monitorConfig?.slopeWindow ?? 5}
+                  expandThresholdPct={monitorConfig?.expandThresholdPct}
+                  shrinkThresholdPct={monitorConfig?.shrinkThresholdPct}
                   uiZoomFactor={shell?.settings.uiZoomFactor}
                 />
                 <div className="chart-meta-bar">
                   <span>
-                    交易日：{market?.status.tradeDate ?? '—'} vs 基线日：
-                    {market?.status.prevTradeDate ?? '—'} · 快照源：
+                    交易日：{market?.status.tradeDate ?? '—'} vs{' '}
+                    {baselineCopy.isMultiDay
+                      ? `${baselineCopy.comparisonLabel}（${activeBaselineMeta?.sampleDates.join(' / ') ?? '—'}）`
+                      : baselineCopy.isFallback
+                        ? `${baselineCopy.comparisonLabel}（${market?.status.prevTradeDate ?? '—'}）`
+                        : `基线日：${market?.status.prevTradeDate ?? '—'}`}{' '}
+                    · 快照源：
                     {market?.status.activeSnapshotProvider ?? '—'} · 分时源：
                     {market?.status.activeIntradayProvider ?? '—'} · 更新：
                     {formatClockTime(market?.status.lastUpdatedAt)}
@@ -662,10 +700,6 @@ export function DetailView() {
                 </div>
               </section>
             </>
-          )}
-
-          {activeTab === 'sectors' && !replay && (
-            <SectorPanel status={market?.status} uiZoomFactor={shell?.settings.uiZoomFactor} />
           )}
 
           {activeTab === 'replay' && (
@@ -714,6 +748,8 @@ export function DetailView() {
               bossKeyInput={bossKeyInput}
               bossKeyFeedback={bossKeyFeedback}
               cleanupPromptSeq={pendingCleanupPromptSeq}
+              activeSubPage={activeSettingsSubPage}
+              onSubPageChange={setActiveSettingsSubPage}
               onCleanupPromptConsumed={handleCleanupPromptConsumed}
               onBossKeyInputChange={setBossKeyInput}
               onSaveBossKey={handleSaveBossKey}
