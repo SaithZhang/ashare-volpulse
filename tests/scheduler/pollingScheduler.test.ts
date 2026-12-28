@@ -6,6 +6,8 @@ import {
   type MarketDataProvider,
 } from '../../src/main/providers';
 import { PollingScheduler } from '../../src/main/scheduler';
+import { DashboardStateBuilder } from '../../src/main/scheduler/dashboardStateBuilder';
+import { createSchedulerMarketStore } from '../../src/main/scheduler/schedulerHelpers';
 import { AppDatabase } from '../../src/main/storage/database';
 import type {
   AlertEventInput,
@@ -135,6 +137,86 @@ function createFakeHithink(params: {
 }
 
 describe('PollingScheduler', () => {
+  it('做 T 只用对齐的闭合分钟，单股或辅助指数滞后时不误开仓，恢复后仅提醒一次', () => {
+    const db = new AppDatabase(':memory:');
+    const store = createSchedulerMarketStore();
+    const builder = new DashboardStateBuilder({
+      database: db,
+      store,
+      getPredictionProfile: () => null,
+      isStopped: () => false,
+      onAlertTriggered: (event) => db.insertAlertEvent(event),
+    });
+    const symbol = '588000.SH';
+    const tradeDate = '2026-11-24';
+    const prevTradeDate = '2026-11-23';
+    const now = shanghaiToTimestampMs(tradeDate, 10, 0, 15);
+    const tick = (nowMs = now) => builder.buildDashboardState({
+      nowMs,
+      mode: 'LIVE',
+      phase: 'MORNING_SESSION',
+      displayTradeDate: tradeDate,
+      prevTradeDate,
+      calendarDegraded: false,
+      calendarSource: 'sqlite_cache',
+      activeIntradayProvider: 'tencent',
+      enabledCoreIndices: [],
+      enabledOptionalIndices: [],
+      watchlistItems: [{ symbol, name: '测试ETF', alertEnabled: false, sortOrder: 0, customThresholdsJson: null }],
+      failoverStatus: {
+        activeSnapshotProvider: 'tencent',
+        configuredIntervalSec: 3, effectiveIntervalSec: 3, consecutiveFailures: 0,
+        lastUpdatedAt: nowMs, lastLatencyMs: 10,
+      },
+    });
+    const quote = (code: string, time: number, price = 1.005) => {
+      store.latestSnapshots.set(code, makeSnapshot({
+        symbol: code, tradeDate, timestampMs: time, turnover: 63e9, price, prevClose: 1,
+      }));
+    };
+    const symbols = ['000001.SH', '399106.SZ', '000016.SH', '000852.SH', symbol];
+    for (const code of symbols) {
+      quote(code, now - 60_000);
+      store.prevBars.set(code, makeIntradayDay({
+        symbol: code, tradeDate: prevTradeDate, barCount: 240, baseTurnoverPerMin: 1e9,
+      }).bars);
+      store.todayBars.set(code, makeIntradayDay({
+        symbol: code, tradeDate, barCount: 30, baseTurnoverPerMin: 2e9,
+      }).bars);
+    }
+    // 09:59 分钟尚未结束，模拟回补源已经带回满足正 T 买入形态的第 30 根。
+    let amount = 0;
+    for (const bar of store.todayBars.get(symbol)!) {
+      bar.barTurnover = bar.minuteIndex < 20 ? 100 : bar.minuteIndex < 25 ? 50 : 160;
+      amount += bar.barTurnover;
+      bar.cumVolume = bar.cumTurnover = amount;
+      bar.price = bar.minuteIndex < 29 ? 1 : 1.005;
+    }
+    builder.updateFusionStrategy({ enabled: true });
+    expect(tick(now - 60_000).fusion?.symbolStates[symbol].inPosition).toBe(false);
+    for (const code of symbols) {
+      if (code !== symbol) quote(code, now);
+    }
+    expect(tick().status.degradedReasons).toContain('FUSION_NOT_ALIGNED_588000.SH');
+    quote(symbol, now);
+    quote('000852.SH', now - 60_000);
+    expect(tick().status.degradedReasons).toContain('FUSION_MARKET_NOT_ALIGNED');
+    quote('000852.SH', now);
+    builder.updateAlertConfig({ enabled: false });
+    expect(tick().fusion?.enabled).toBe(false);
+    expect(db.getFusionPositions()).toHaveLength(0);
+
+    builder.updateAlertConfig({ enabled: true });
+    expect(tick().fusion?.symbolStates[symbol].inPosition).toBe(true);
+    expect(tick().recentAlerts.filter((e) => e.eventType === 'FUSION_BUY')).toHaveLength(1);
+    // 辅助指数缺失不屏蔽本标的有效报价触发的硬止损。
+    store.latestSnapshots.delete('000852.SH');
+    quote(symbol, now, 0.97);
+    expect(tick().recentAlerts[0].fusionMeta?.exitReason).toBe('STOP_LOSS');
+    expect(db.getFusionPositions()[0].status).toBe('CLOSED');
+    db.close();
+  });
+
   it('backfills 09:30-10:34 today and full 240 prev-day minutes on 10:35 startup and runs LIVE poll', async () => {
     const db = new AppDatabase(':memory:');
     const nowMs = shanghaiToTimestampMs('2026-11-24', 10, 35, 15); // minuteIndex = 65

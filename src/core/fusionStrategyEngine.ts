@@ -3,7 +3,7 @@
  *
  * 按标的类别严格自动分流：
  * 1. 场内 ETF（isExchangeFundSymbol）→ `etf_dual_t_mutex`：
- *    严格对齐 docs/etf-dual-t-mutex-strategy.md 与 scripts/etf_dual_t_mutex.py，
+ *    桌面版保留近三分钟贴均价线条件，回测对照使用 scripts/etf_dual_t_mutex.py --prox3，
  *    单户 1 份底仓 + 1 份现金口径运行「正 T（fusion_high_avg_ref）+ 反 T（rev_mirror_t1）」互斥联合与 T+1 交收。
  * 2. A 股个股（isAShareStockSymbol）→ `fusion_high_avg_ref`：
  *    严格对齐 docs/fusion-high-avg-ref-strategy.md 与 scripts/fusion_high_avg_ref.py，仅运行纯正 T（严禁反 T 卖开）。
@@ -167,6 +167,8 @@ export interface FusionEvaluationBatchInput {
   readonly tradeDate: string | null;
   readonly timestampMs: number;
   readonly globalStale: boolean;
+  /** 大盘与辅助指数尚未对齐时仅阻止开仓，不影响已有跟踪的出场。 */
+  readonly entryDataReady?: boolean;
   readonly marketContext: FusionMarketContext;
   readonly symbols: readonly FusionSymbolEvaluationInput[];
 }
@@ -1033,6 +1035,7 @@ export class FusionStrategyEngine {
         pos.name = symInput.name;
 
         const isNewClosedMinute =
+          (isOpen || input.entryDataReady !== false) &&
           closedBar !== null &&
           (pos.lastEvalDate !== tradeDate || pos.lastEvalMinuteIndex !== closedBar.minuteIndex);
 

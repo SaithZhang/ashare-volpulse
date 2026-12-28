@@ -19,7 +19,6 @@ import {
   type BaselineMode,
   type CybScopeGroup,
   type EnergyEngineConfig,
-  type FusionBarPoint,
   type FusionSymbolEvaluationInput,
   type IntradayPredictionProfile,
   type MarketPhase,
@@ -61,6 +60,7 @@ import type {
   MarketThresholdRules,
   MarketTotalState,
   ProviderId,
+  QuoteSnapshot,
   SymbolEnergySnapshot,
   WatchlistItemRow,
 } from '../../shared/types';
@@ -456,70 +456,72 @@ export class DashboardStateBuilder {
 
     // 5. 评估 Fusion 做 T 实时策略（仅自选股，依赖两市 000001.SH + 399106.SZ 及中证1000/上证50）
     const fusionConfig = this.fusionEngine.getConfig();
-    const csi1000Snap = this.store.latestSnapshots.get('000852.SH') ?? null;
-    const sse50Snap = this.store.latestSnapshots.get('000016.SH') ?? null;
-    const csi1000Pct =
-      csi1000Snap && (!ctx.displayTradeDate || csi1000Snap.tradeDate === ctx.displayTradeDate)
-        ? csi1000Snap.changePct
-        : null;
-    const sse50Pct =
-      sse50Snap && (!ctx.displayTradeDate || sse50Snap.tradeDate === ctx.displayTradeDate)
-        ? sse50Snap.changePct
-        : null;
+    const fusionEnabled = fusionConfig.enabled && this.alertEngine.getGlobalConfig().enabled;
+    const continuous = ctx.mode === 'LIVE' && currentMinuteIndex !== null;
+    // 分时回补有时会带回本分钟的暂估值。信号只能用已收盘的分钟，快照必须已推进到当前分钟。
+    const lastClosedIndex = continuous
+      ? currentMinuteIndex - (currentElapsedSec === 60 ? 0 : 1)
+      : null;
+    const isCurrent = (snap: QuoteSnapshot | null | undefined): snap is QuoteSnapshot =>
+      continuous && !!snap && snap.tradeDate === ctx.displayTradeDate &&
+      timestampToMinuteIndex(snap.timestampMs) === currentMinuteIndex;
+    const csi1000Snap = this.store.latestSnapshots.get('000852.SH');
+    const sse50Snap = this.store.latestSnapshots.get('000016.SH');
     const marketProfile = this.getPredictionProfile(MARKET_TOTAL_SYMBOL, ctx.displayTradeDate);
-    const marketBaseline5d =
-      this.getMultiDayBaseline?.(MARKET_TOTAL_SYMBOL, ctx.displayTradeDate) ?? null;
-    const lastClosedMarketBar =
-      marketTotal.todaySeries.length > 0
-        ? marketTotal.todaySeries[marketTotal.todaySeries.length - 1]
-        : null;
+    const marketBaseline5d = fusionEnabled
+      ? this.getMultiDayBaseline?.(MARKET_TOTAL_SYMBOL, ctx.displayTradeDate)
+      : null;
+    const lastClosedMarketBar = marketTotal.todaySeries.find((b) => b.minuteIndex === lastClosedIndex);
     const marketContext = computeMarketFusionContext({
       todayBars: marketTotal.todaySeries,
       prevBars: marketTotal.prevSeries,
       prevFullDayTurnover: marketTotal.prevFullDayTurnover,
       predictionProfile: marketProfile,
       baseline5dBars: marketBaseline5d?.bars ?? null,
-      csi1000ChangePct: csi1000Pct,
-      sse50ChangePct: sse50Pct,
+      csi1000ChangePct: isCurrent(csi1000Snap) ? csi1000Snap.changePct : null,
+      sse50ChangePct: isCurrent(sse50Snap) ? sse50Snap.changePct : null,
       minuteIndex: lastClosedMarketBar?.minuteIndex ?? null,
       currentTodayCumTurnover: lastClosedMarketBar?.cumTurnover ?? null,
       config: fusionConfig,
     });
 
-    const fusionSymbols: FusionSymbolEvaluationInput[] = watchlist.map((symbolState) => {
+    const entryDataReady =
+      marketThresholdObservation.snapshotValid &&
+      MARKET_TOTAL_COMPONENTS.every((sym) => isCurrent(this.store.latestSnapshots.get(sym))) &&
+      !!lastClosedMarketBar &&
+      marketTotal.prevSeries.at(-1)?.minuteIndex === TOTAL_DAY_BARS - 1 &&
+      (!fusionConfig.rl2 || (marketContext.spreadPct !== null && marketContext.mktCumPctPrev !== null));
+    if (fusionEnabled && continuous && watchlist.length && currentMinuteIndex > 0 && !entryDataReady) {
+      degradedReasons.push('FUSION_MARKET_NOT_ALIGNED');
+    }
+
+    const fusionSymbols: FusionSymbolEvaluationInput[] = (fusionEnabled ? watchlist : []).map((symbolState) => {
       const cfgItem = ctx.watchlistItems.find(
         (item) => item.symbol.trim().toUpperCase() === symbolState.symbol.trim().toUpperCase()
       );
       const snap = symbolState.quote;
-      const snapshotValid =
-        ctx.mode === 'LIVE' &&
-        snap !== null &&
-        (!ctx.displayTradeDate || snap.tradeDate === ctx.displayTradeDate);
-      const minuteIndex =
-        snap !== null
-          ? (resolveSnapshotMinute(snap.timestampMs)?.minuteIndex ?? currentMinuteIndex)
-          : currentMinuteIndex;
-
-      // 仅传递完整已闭合分钟序列（绝不把 3 秒未闭合残缺成交额塞入 todayBars，避免拉低 etf_roll5）
-      const todayBars: FusionBarPoint[] = symbolState.todaySeries.map((b) => ({
-        minuteIndex: b.minuteIndex,
-        price: b.price,
-        cumVolume: b.cumVolume,
-        cumTurnover: b.cumTurnover,
-        barTurnover: b.barTurnover,
-      }));
+      const enabled = cfgItem ? parseWatchlistFusionEnabled(cfgItem) : true;
+      const snapshotValid = isCurrent(snap);
+      const bars = lastClosedIndex === null
+        ? symbolState.todaySeries
+        : symbolState.todaySeries.filter((b) => b.minuteIndex <= lastClosedIndex);
+      const barsAligned = lastClosedIndex === null || lastClosedIndex < 0 ||
+        bars.at(-1)?.minuteIndex === lastClosedIndex;
+      if (enabled && continuous && (!snapshotValid || !barsAligned)) {
+        degradedReasons.push(`FUSION_NOT_ALIGNED_${symbolState.symbol}`);
+      }
 
       return {
         symbol: symbolState.symbol,
         name: symbolState.name,
-        enabled: cfgItem ? parseWatchlistFusionEnabled(cfgItem) : true,
+        enabled,
         snapshotValid,
         price: snap?.price ?? null,
         prevClose: snap?.prevClose ?? null,
-        minuteIndex,
+        minuteIndex: currentMinuteIndex,
         cumVolume: snap?.volumeShares ?? null,
         cumTurnover: snap?.turnover ?? null,
-        todayBars,
+        todayBars: barsAligned ? bars : [],
       };
     });
 
@@ -529,6 +531,7 @@ export class DashboardStateBuilder {
       tradeDate: ctx.displayTradeDate,
       timestampMs: ctx.nowMs,
       globalStale: stale,
+      entryDataReady,
       marketContext,
       symbols: fusionSymbols,
     });
@@ -543,7 +546,7 @@ export class DashboardStateBuilder {
     }
 
     const fusion: FusionDashboardState = {
-      enabled: fusionConfig.enabled,
+      enabled: fusionEnabled,
       popupWindowEnabled: fusionConfig.popupWindowEnabled,
       preset: fusionConfig.preset,
       spreadPct: marketContext.spreadPct,

@@ -71,6 +71,9 @@ export function FusionStrategySection({
         </span>
       </h2>
 
+      {cfg.enabled && monitorConfig?.alertsEnabled === false && (
+        <span className="badge badge-warn">告警总开关已关闭，做 T 提醒暂停</span>
+      )}
       <div className="setting-row">
         <div>
           <div className="setting-label">启用自选标的做 T 实时监控</div>
