@@ -3,7 +3,7 @@
  *
  * 按标的类别严格自动分流：
  * 1. 场内 ETF（isExchangeFundSymbol）→ `etf_dual_t_mutex`：
- *    桌面版保留近三分钟贴均价线条件，回测对照使用 scripts/etf_dual_t_mutex.py --prox3，
+ *    A 保留近三分钟贴均价线条件，D 免贴线。A 回测对照使用 scripts/etf_dual_t_mutex.py --prox3，
  *    单户 1 份底仓 + 1 份现金口径运行「正 T（fusion_high_avg_ref）+ 反 T（rev_mirror_t1）」互斥联合与 T+1 交收。
  * 2. A 股个股（isAShareStockSymbol）→ `fusion_high_avg_ref`：
  *    严格对齐 docs/fusion-high-avg-ref-strategy.md 与 scripts/fusion_high_avg_ref.py，仅运行纯正 T（严禁反 T 卖开）。
@@ -14,7 +14,10 @@
  * - 硬止损（正 T -2%、反 T 涨 +2% 防卖飞）及涨跌停开板顺延补发均允许逐 tick 即时触发。
  */
 
-import { enhancedExit, makeProbes } from './fusionEnhancedExit';
+import {
+  advanceFusionMinute, checkFusionEntry, fusionEntryState, fusionLiveExtreme, fusionOvernightState,
+} from './fusionRules';
+import type { FusionBarPoint, FusionMarketContext } from './fusionRuleTypes';
 import { isAShareStockSymbol, isExchangeFundSymbol } from '../shared/constants';
 import type {
   AlertEventInput,
@@ -38,6 +41,8 @@ import {
   type MinuteTurnoverPoint,
 } from './energyEngine';
 import type { MarketPhase } from './tradingClock';
+
+export type { FusionBarPoint, FusionMarketContext } from './fusionRuleTypes';
 
 /** 冠军默认配置（个股 fusion_high_avg_ref / ETF etf_dual_t_mutex 常开互斥） */
 export const DEFAULT_FUSION_STRATEGY_CONFIG: FusionStrategyConfig = {
@@ -118,14 +123,6 @@ export const FUSION_SAME_FREQ_CONFIG: FusionStrategyConfig = {
   revTWait: 45,
 };
 
-export interface FusionBarPoint {
-  readonly minuteIndex: number;
-  readonly price: number;
-  readonly cumVolume: number;
-  readonly cumTurnover: number;
-  readonly barTurnover: number | null;
-}
-
 export interface FusionMarketContextInput {
   readonly todayBars: readonly MinuteTurnoverPoint[];
   readonly prevBars: readonly MinuteTurnoverPoint[];
@@ -137,16 +134,6 @@ export interface FusionMarketContextInput {
   readonly minuteIndex: number | null;
   readonly currentTodayCumTurnover: number | null;
   readonly config: FusionStrategyConfig;
-}
-
-export interface FusionMarketContext {
-  readonly source: '10d_profile' | 'prev_day_fallback' | 'unavailable';
-  readonly spreadPct: number | null;
-  readonly rl2Blocked: boolean;
-  readonly revRl2BullBlocked: boolean;
-  readonly mktCumPctPrev: number | null;
-  readonly mktProjJumpYi5: number | null;
-  readonly mktCumSlope5d: number | null;
 }
 
 export interface FusionSymbolEvaluationInput {
@@ -932,38 +919,7 @@ export class FusionStrategyEngine {
 
     if (pos.status === 'OPEN' && pos.entryDate && pos.entryDate < tradeDate && pos.lastEvalDate !== tradeDate) {
       pos.holdTradingDays = Math.max(1, pos.holdTradingDays + 1);
-      if (pos.side === 'FWD') {
-        pos.refHigh = pos.entryDayMaxPrice ?? pos.refHigh ?? pos.entryPrice;
-        pos.seenPullback = false;
-        pos.troughSinceHigh = Number.POSITIVE_INFINITY;
-        pos.inSurge = false;
-        pos.surgeStartMinuteIndex = null;
-        pos.surgeMaxPrice = null;
-        pos.surgeVolSum = 0;
-        pos.surgeVolCount = 0;
-        pos.seenAboveVwap = false;
-        pos.belowVwapCount = 0;
-      } else {
-        pos.refLow = pos.entryDayMinPrice ?? pos.refLow ?? pos.entryPrice;
-        pos.seenBounce = false;
-        pos.peakSinceLow = 0;
-        pos.inDipRetest = false;
-        pos.retestStartMinuteIndex = null;
-        pos.retestMinPrice = null;
-        pos.retestVolSum = 0;
-        pos.retestVolCount = 0;
-        pos.seenBelowVwap = false;
-        pos.aboveVwapCount = 0;
-      }
-      if (pos.entryConfig?.etfStrategy === 'D') {
-        const rev = pos.side === 'REV';
-        const ref = (rev ? pos.refLow : pos.refHigh) ?? pos.entryPrice!;
-        pos.tracking = {
-          peak: pos.tracking?.peak ?? pos.entryPrice!,
-          peakAt: pos.tracking?.peakAt ?? pos.entryMinuteIndex ?? 0,
-          probes: makeProbes(rev, ref, null),
-        };
-      }
+      Object.assign(pos, fusionOvernightState(pos, pos.entryConfig?.etfStrategy));
       pos.lastEvalDate = tradeDate;
       pos.lastEvalMinuteIndex = null;
     }
@@ -993,7 +949,6 @@ export class FusionStrategyEngine {
       let pos = this.positions.get(sym);
       const selected = isEtf ? this.etfConfig(symInput.etfStrategy) : { ...live, etfStrategy: undefined };
       const cfg = isEtf && pos?.status === 'OPEN' ? pos.entryConfig! : selected;
-      const enhanced = cfg.etfStrategy === 'D';
       let posChanged = false;
 
       if (pos && input.tradeDate) {
@@ -1128,219 +1083,163 @@ export class FusionStrategyEngine {
         }
 
         if (!isOpen) {
-          const canOpenByT1 = !isEtf || pos.availShares >= 1;
-
-          // 让判断和复盘共用同一处拦截条件，记录每个方向首个未通过的检查。
-          const commonBlock = !canOpenByT1 ? '无可卖份额'
-            : !isNewClosedMinute || !closedBar ? '无新闭合分钟'
-            : !(closedBar.minuteIndex >= cfg.sessionStartBar && closedBar.minuteIndex < cfg.sessionEndBar)
-              ? '开仓时段外'
-            : closedVwap === null ? '缺少均价线'
-            : curRoll5 === null ? '量比不可用' : null;
-          const forwardBlock = commonBlock ?? (
-            !(entriesToday < cfg.maxEntriesPerDay) ? '正T次数已用完'
-              : input.marketContext.rl2Blocked ? 'RL2缩量过滤' : atLimitUp ? '涨停' : null
-          );
           const record = isNewClosedMinute ? decisions[sym] : undefined;
-          if (record && forwardBlock) record.forward = forwardBlock;
-
-          // 1) 正 T 买开（个股与 ETF 均执行；仅基于完整已闭合分钟判定）
-          if (!forwardBlock && closedBar && closedVwap !== null && curRoll5 !== null) {
-            const tClosed = closedBar.minuteIndex;
-            const entryCheck = this.checkEntryConditions({
-              bars: symInput.todayBars,
-              roll5Map,
-              t: tClosed,
-              price: closedBar.price,
-              vwap: closedVwap,
-              curRoll5,
-              marketContext: input.marketContext,
-              cfg,
+          const canOpenByT1 = !isEtf || pos.availShares >= 1;
+          const checkEntry = (side: FusionTradeSide) => {
+            const rev = side === 'REV';
+            if (!canOpenByT1) return { matched: false, summary: '无可卖份额' };
+            if (!isNewClosedMinute || !closedBar) return { matched: false, summary: '无新闭合分钟' };
+            return checkFusionEntry(side, {
+              cfg, marketContext: input.marketContext, bars: symInput.todayBars, bar: closedBar,
+              roll5Map, vwap: closedVwap, curRoll5,
+              entries: rev ? revEntriesToday : entriesToday,
+              atLimit: rev ? atLimitDown : atLimitUp,
             });
-            if (record) record.forward = entryCheck.summary;
-            if (entryCheck.matched) {
-              const nextEntryCount = entriesToday + 1;
-              const ruleKey = `FUSION:${sym}:BUY:${tradeDate}:E${nextEntryCount}`;
-              if (this.triggeredRuleKeys.has(ruleKey)) {
-                if (record) record.forward = '当日已提醒';
-              } else {
-                this.triggeredRuleKeys.add(ruleKey);
-                const slPrice = roundHalfUp(livePrice * (1 + cfg.stopLoss), decimals);
-                const dayMax = symInput.todayBars.reduce(
-                  (mx, b) => (b.minuteIndex <= tClosed ? Math.max(mx, b.price) : mx),
-                  livePrice
-                );
-                pos.status = 'OPEN';
-                if (isEtf) pos.entryConfig = { ...cfg };
-                pos.side = 'FWD';
-                pos.availShares = isEtf ? pos.availShares : 1;
-                pos.frozenShares = isEtf ? pos.frozenShares + 1 : 0;
-                pos.settlementDate = tradeDate;
-                pos.entryDate = tradeDate;
-                pos.entryMinuteIndex = tClosed;
-                pos.entryPrice = livePrice;
-                pos.entryDayMaxPrice = Math.max(dayMax, livePrice);
-                pos.holdTradingDays = 0;
-                pos.refHigh = Math.max(dayMax, livePrice);
-                pos.seenPullback = false;
-                pos.troughSinceHigh = livePrice;
-                pos.inSurge = false;
-                pos.surgeStartMinuteIndex = null;
-                pos.surgeMaxPrice = null;
-                pos.surgeVolSum = 0;
-                pos.surgeVolCount = 0;
-                pos.seenAboveVwap = closedBar.price >= closedVwap;
-                pos.belowVwapCount = 0;
-                pos.pendingExitReason = null;
-                pos.entriesTodayDate = tradeDate;
-                pos.entriesTodayCount = nextEntryCount;
-                pos.revEntriesTodayCount = revEntriesToday;
-                pos.lastEvalDate = tradeDate;
-                pos.lastEvalMinuteIndex = tClosed;
-                pos.updatedAt = input.timestampMs;
-                posChanged = true;
+          };
 
-                const meta: FusionAlertMeta = {
-                  action: 'BUY',
-                  ...(isEtf ? { etfStrategy: cfg.etfStrategy } : {}),
-                  preset: cfg.preset,
-                  strategyId,
-                  tradeSide: 'FWD',
-                  isEntry: true,
-                  triggerPrice: livePrice,
-                  vwap: displayVwap,
-                  etfRoll5: Math.round(curRoll5 * 100) / 100,
-                  mktProjJumpYi5: input.marketContext.mktProjJumpYi5,
-                  spreadPct: input.marketContext.spreadPct,
-                  exitReason: null,
-                  entryPrice: livePrice,
-                  unrealizedPct: 0,
-                  stopLossPrice: slPrice,
-                  limitBlocked: false,
-                  ruleSummary: entryCheck.summary,
-                  invalidation: `跌破 ${formatFusionPrice(slPrice, sym)}（${(cfg.stopLoss * 100).toFixed(0)}%）硬止损；首日${cfg.d1Grace}分钟后跌破均价线连续${cfg.vwapConfirm}分钟离场`,
-                };
-                triggeredEvents.push({
-                  symbol: sym,
-                  name: symInput.name,
-                  tradeDate,
-                  minuteIndex: liveMinute,
-                  eventType: 'FUSION_BUY',
-                  direction: null,
-                  slope: null,
-                  windowMultiple: null,
-                  cumRatio: null,
-                  ruleKey,
-                  fusionMeta: meta,
-                  message: `买入触发 ${formatFusionPrice(livePrice, sym)}（均价 ${formatFusionPrice(displayVwap, sym)} · 量比 ${curRoll5.toFixed(2)}x · 止损 ${formatFusionPrice(slPrice, sym)}）`,
-                  createdAt: input.timestampMs,
-                });
-                this.lastSignalBySymbol.set(sym, { action: 'BUY', reason: entryCheck.summary });
-                statusHint = '刚触发正T买入';
-              }
+          // 先尝试正 T，实际开仓后再由宿主拦截反 T。
+          const entryCheck = checkEntry('FWD');
+          if (record) record.forward = entryCheck.summary;
+          if (entryCheck.matched && closedBar && closedVwap !== null && curRoll5 !== null) {
+            const tClosed = closedBar.minuteIndex;
+            const nextEntryCount = entriesToday + 1;
+            const ruleKey = `FUSION:${sym}:BUY:${tradeDate}:E${nextEntryCount}`;
+            if (this.triggeredRuleKeys.has(ruleKey)) {
+              if (record) record.forward = '当日已提醒';
+            } else {
+              this.triggeredRuleKeys.add(ruleKey);
+              const slPrice = roundHalfUp(livePrice * (1 + cfg.stopLoss), decimals);
+              pos.status = 'OPEN';
+              if (isEtf) pos.entryConfig = { ...cfg };
+              pos.side = 'FWD';
+              pos.availShares = isEtf ? pos.availShares : 1;
+              pos.frozenShares = isEtf ? pos.frozenShares + 1 : 0;
+              pos.settlementDate = tradeDate;
+              pos.entryDate = tradeDate;
+              pos.entryMinuteIndex = tClosed;
+              pos.entryPrice = livePrice;
+              pos.holdTradingDays = 0;
+              Object.assign(pos, fusionEntryState('FWD', symInput.todayBars, closedBar, closedVwap, livePrice));
+              pos.pendingExitReason = null;
+              pos.entriesTodayDate = tradeDate;
+              pos.entriesTodayCount = nextEntryCount;
+              pos.revEntriesTodayCount = revEntriesToday;
+              pos.lastEvalDate = tradeDate;
+              pos.lastEvalMinuteIndex = tClosed;
+              pos.updatedAt = input.timestampMs;
+              posChanged = true;
+
+              const meta: FusionAlertMeta = {
+                action: 'BUY',
+                ...(isEtf ? { etfStrategy: cfg.etfStrategy } : {}),
+                preset: cfg.preset,
+                strategyId,
+                tradeSide: 'FWD',
+                isEntry: true,
+                triggerPrice: livePrice,
+                vwap: displayVwap,
+                etfRoll5: Math.round(curRoll5 * 100) / 100,
+                mktProjJumpYi5: input.marketContext.mktProjJumpYi5,
+                spreadPct: input.marketContext.spreadPct,
+                exitReason: null,
+                entryPrice: livePrice,
+                unrealizedPct: 0,
+                stopLossPrice: slPrice,
+                limitBlocked: false,
+                ruleSummary: entryCheck.summary,
+                invalidation: `跌破 ${formatFusionPrice(slPrice, sym)}（${(cfg.stopLoss * 100).toFixed(0)}%）硬止损；首日${cfg.d1Grace}分钟后跌破均价线连续${cfg.vwapConfirm}分钟离场`,
+              };
+              triggeredEvents.push({
+                symbol: sym,
+                name: symInput.name,
+                tradeDate,
+                minuteIndex: liveMinute,
+                eventType: 'FUSION_BUY',
+                direction: null,
+                slope: null,
+                windowMultiple: null,
+                cumRatio: null,
+                ruleKey,
+                fusionMeta: meta,
+                message: `买入触发 ${formatFusionPrice(livePrice, sym)}（均价 ${formatFusionPrice(displayVwap, sym)} · 量比 ${curRoll5.toFixed(2)}x · 止损 ${formatFusionPrice(slPrice, sym)}）`,
+                createdAt: input.timestampMs,
+              });
+              this.lastSignalBySymbol.set(sym, { action: 'BUY', reason: entryCheck.summary });
+              statusHint = '刚触发正T买入';
             }
           }
 
-          // 2) 反 T 卖开（严格限定 ETF 且开启 etfReverseEnabled，个股永不触发）
           const reverseBlock = !isEtf || !cfg.etfReverseEnabled ? '反T未启用'
             : pos.status === 'OPEN' ? '正反T互斥'
-            : symInput.revBlockedByMa60 ? 'MA60过滤'
-            : commonBlock ?? (!(revEntriesToday < 1) ? '反T次数已用完'
-              : input.marketContext.revRl2BullBlocked ? 'RL2放量过滤' : atLimitDown ? '跌停' : null);
-          if (record && isEtf && reverseBlock) record.reverse = reverseBlock;
-          if (!reverseBlock && closedBar && closedVwap !== null && curRoll5 !== null) {
+            : symInput.revBlockedByMa60 ? 'MA60过滤' : null;
+          const revCheck = reverseBlock ? { matched: false, summary: reverseBlock } : checkEntry('REV');
+          if (record && isEtf) record.reverse = revCheck.summary;
+          if (revCheck.matched && closedBar && closedVwap !== null && curRoll5 !== null) {
             const tClosed = closedBar.minuteIndex;
-            const revCheck = this.checkReverseEntryConditions({
-              bars: symInput.todayBars,
-              roll5Map,
-              t: tClosed,
-              price: closedBar.price,
-              vwap: closedVwap,
-              curRoll5,
-              marketContext: input.marketContext,
-              cfg,
-            });
-            if (record) record.reverse = revCheck.summary;
-            if (revCheck.matched) {
-              const nextRevCount = revEntriesToday + 1;
-              const ruleKey = `FUSION:${sym}:REV_SELL:${tradeDate}:E${nextRevCount}`;
-              if (this.triggeredRuleKeys.has(ruleKey)) {
-                if (record) record.reverse = '当日已提醒';
-              } else {
-                this.triggeredRuleKeys.add(ruleKey);
-                const revSlPrice = roundHalfUp(livePrice * (1 - cfg.revStopLoss), decimals);
-                const dayMin = symInput.todayBars.reduce(
-                  (mn, b) => (b.minuteIndex <= tClosed ? Math.min(mn, b.price) : mn),
-                  livePrice
-                );
-                pos.status = 'OPEN';
-                if (isEtf) pos.entryConfig = { ...cfg };
-                pos.side = 'REV';
-                pos.availShares = Math.max(0, pos.availShares - 1);
-                pos.frozenShares = 0;
-                pos.settlementDate = tradeDate;
-                pos.entryDate = tradeDate;
-                pos.entryMinuteIndex = tClosed;
-                pos.entryPrice = livePrice;
-                pos.entryDayMinPrice = Math.min(dayMin, livePrice);
-                pos.holdTradingDays = 0;
-                pos.refLow = Math.min(dayMin, livePrice);
-                pos.seenBounce = false;
-                pos.peakSinceLow = livePrice;
-                pos.inDipRetest = false;
-                pos.retestStartMinuteIndex = null;
-                pos.retestMinPrice = null;
-                pos.retestVolSum = 0;
-                pos.retestVolCount = 0;
-                pos.seenBelowVwap = closedBar.price <= closedVwap;
-                pos.aboveVwapCount = 0;
-                pos.pendingExitReason = null;
-                pos.entriesTodayDate = tradeDate;
-                pos.entriesTodayCount = entriesToday;
-                pos.revEntriesTodayCount = nextRevCount;
-                pos.lastEvalDate = tradeDate;
-                pos.lastEvalMinuteIndex = tClosed;
-                pos.updatedAt = input.timestampMs;
-                posChanged = true;
+            const nextRevCount = revEntriesToday + 1;
+            const ruleKey = `FUSION:${sym}:REV_SELL:${tradeDate}:E${nextRevCount}`;
+            if (this.triggeredRuleKeys.has(ruleKey)) {
+              if (record) record.reverse = '当日已提醒';
+            } else {
+              this.triggeredRuleKeys.add(ruleKey);
+              const revSlPrice = roundHalfUp(livePrice * (1 - cfg.revStopLoss), decimals);
+              pos.status = 'OPEN';
+              if (isEtf) pos.entryConfig = { ...cfg };
+              pos.side = 'REV';
+              pos.availShares = Math.max(0, pos.availShares - 1);
+              pos.frozenShares = 0;
+              pos.settlementDate = tradeDate;
+              pos.entryDate = tradeDate;
+              pos.entryMinuteIndex = tClosed;
+              pos.entryPrice = livePrice;
+              pos.holdTradingDays = 0;
+              Object.assign(pos, fusionEntryState('REV', symInput.todayBars, closedBar, closedVwap, livePrice));
+              pos.pendingExitReason = null;
+              pos.entriesTodayDate = tradeDate;
+              pos.entriesTodayCount = entriesToday;
+              pos.revEntriesTodayCount = nextRevCount;
+              pos.lastEvalDate = tradeDate;
+              pos.lastEvalMinuteIndex = tClosed;
+              pos.updatedAt = input.timestampMs;
+              posChanged = true;
 
-                const meta: FusionAlertMeta = {
-                  action: 'SELL',
-                  ...(isEtf ? { etfStrategy: cfg.etfStrategy } : {}),
-                  preset: cfg.preset,
-                  strategyId: 'etf_dual_t_mutex',
-                  tradeSide: 'REV',
-                  isEntry: true,
-                  triggerPrice: livePrice,
-                  vwap: displayVwap,
-                  etfRoll5: Math.round(curRoll5 * 100) / 100,
-                  mktProjJumpYi5: input.marketContext.mktProjJumpYi5,
-                  spreadPct: input.marketContext.spreadPct,
-                  exitReason: null,
-                  entryPrice: livePrice,
-                  unrealizedPct: 0,
-                  stopLossPrice: revSlPrice,
-                  limitBlocked: false,
-                  ruleSummary: revCheck.summary,
-                  invalidation: `涨破 ${formatFusionPrice(revSlPrice, sym)}（+${Math.abs(cfg.revStopLoss * 100).toFixed(0)}%）防卖飞买回；首日${cfg.revD1Grace}分钟后站回均价线连续${cfg.revVwapConfirm}分钟接回`,
-                };
-                triggeredEvents.push({
-                  symbol: sym,
-                  name: symInput.name,
-                  tradeDate,
-                  minuteIndex: liveMinute,
-                  eventType: 'FUSION_SELL',
-                  direction: null,
-                  slope: null,
-                  windowMultiple: null,
-                  cumRatio: null,
-                  ruleKey,
-                  fusionMeta: meta,
-                  message: `ETF反T卖开 ${formatFusionPrice(livePrice, sym)}（均价 ${formatFusionPrice(displayVwap, sym)} · 量比 ${curRoll5.toFixed(2)}x · 防卖飞 ${formatFusionPrice(revSlPrice, sym)}）`,
-                  createdAt: input.timestampMs,
-                });
-                this.lastSignalBySymbol.set(sym, { action: 'SELL', reason: revCheck.summary });
-                statusHint = '刚触发反T卖开';
-              }
+              const meta: FusionAlertMeta = {
+                action: 'SELL',
+                ...(isEtf ? { etfStrategy: cfg.etfStrategy } : {}),
+                preset: cfg.preset,
+                strategyId: 'etf_dual_t_mutex',
+                tradeSide: 'REV',
+                isEntry: true,
+                triggerPrice: livePrice,
+                vwap: displayVwap,
+                etfRoll5: Math.round(curRoll5 * 100) / 100,
+                mktProjJumpYi5: input.marketContext.mktProjJumpYi5,
+                spreadPct: input.marketContext.spreadPct,
+                exitReason: null,
+                entryPrice: livePrice,
+                unrealizedPct: 0,
+                stopLossPrice: revSlPrice,
+                limitBlocked: false,
+                ruleSummary: revCheck.summary,
+                invalidation: `涨破 ${formatFusionPrice(revSlPrice, sym)}（+${Math.abs(cfg.revStopLoss * 100).toFixed(0)}%）防卖飞买回；首日${cfg.revD1Grace}分钟后站回均价线连续${cfg.revVwapConfirm}分钟接回`,
+              };
+              triggeredEvents.push({
+                symbol: sym,
+                name: symInput.name,
+                tradeDate,
+                minuteIndex: liveMinute,
+                eventType: 'FUSION_SELL',
+                direction: null,
+                slope: null,
+                windowMultiple: null,
+                cumRatio: null,
+                ruleKey,
+                fusionMeta: meta,
+                message: `ETF反T卖开 ${formatFusionPrice(livePrice, sym)}（均价 ${formatFusionPrice(displayVwap, sym)} · 量比 ${curRoll5.toFixed(2)}x · 防卖飞 ${formatFusionPrice(revSlPrice, sym)}）`,
+                createdAt: input.timestampMs,
+              });
+              this.lastSignalBySymbol.set(sym, { action: 'SELL', reason: revCheck.summary });
+              statusHint = '刚触发反T卖开';
             }
           }
 
@@ -1348,62 +1247,34 @@ export class FusionStrategyEngine {
             pos.lastEvalDate = tradeDate;
             pos.lastEvalMinuteIndex = closedBar.minuteIndex;
           }
-        } else if (pos.side === 'FWD') {
-          // === 正 T 持仓出场 ===
-          if (!enhanced && pos.entryDate === tradeDate) {
-            pos.entryDayMaxPrice = Math.max(pos.entryDayMaxPrice ?? livePrice, livePrice);
-          }
-
+        } else if (pos.side === 'FWD' || (pos.side === 'REV' && isEtf)) {
+          const rev = pos.side === 'REV';
           const entryP = pos.entryPrice!;
-          const liveRet = livePrice / entryP - 1;
-          let exitReason: FusionExitReason | null = null;
-          let exitMinuteIdx = liveMinute;
-
-          if (pos.pendingExitReason !== null) {
-            exitReason = pos.pendingExitReason;
-          } else if (liveRet <= cfg.stopLoss) {
-            exitReason = 'STOP_LOSS';
+          const liveRet = rev ? 1 - livePrice / entryP : livePrice / entryP - 1;
+          const stop = rev ? cfg.revStopLoss : cfg.stopLoss;
+          let exitReason = pos.pendingExitReason;
+          if (exitReason === null && liveRet <= stop) {
+            exitReason = rev ? 'REV_STOP_LOSS' : 'STOP_LOSS';
           }
 
-          if (isNewClosedMinute && closedBar !== null) {
-            const tClosed = closedBar.minuteIndex;
-            const inEntryBar = pos.entryDate === tradeDate && tClosed <= (pos.entryMinuteIndex ?? -1);
-            if (!inEntryBar) {
-              if (!enhanced && closedVwap !== null) {
-                if (closedBar.price >= closedVwap) {
-                  pos.seenAboveVwap = true;
-                }
-                pos.belowVwapCount =
-                  closedBar.price < closedVwap * (1 - cfg.vwapBuf) ? pos.belowVwapCount + 1 : 0;
-              }
-              if (!enhanced) this.advanceSurgeState(pos, closedBar.price, closedVwap, tClosed, curRoll5, cfg);
-
-              if (exitReason === null) {
-                exitReason = enhanced ? enhancedExit(
-                  pos, tradeDate, closedBar, new Map(symInput.todayBars.map((b) => [b.minuteIndex, b])),
-                  closedVwap ?? NaN, curRoll5, input.marketContext.mktCumSlope5d
-                ) : this.pickExitReason({
-                  pos,
-                  tradeDate,
-                  t: tClosed,
-                  price: closedBar.price,
-                  vwap: closedVwap,
-                  bars: symInput.todayBars,
-                  mktCumSlope5d: input.marketContext.mktCumSlope5d,
-                  cfg,
-                });
-                if (exitReason !== null) {
-                  exitMinuteIdx = liveMinute;
-                }
-              }
-              pos.lastEvalDate = tradeDate;
-              pos.lastEvalMinuteIndex = tClosed;
-              pos.updatedAt = input.timestampMs;
-              posChanged = true;
-            }
+          Object.assign(pos, fusionLiveExtreme(pos, cfg.etfStrategy, tradeDate, livePrice));
+          const inEntryBar = pos.entryDate === tradeDate && closedBar &&
+            closedBar.minuteIndex <= (pos.entryMinuteIndex ?? -1);
+          if (isNewClosedMinute && closedBar && !inEntryBar) {
+            const minute = advanceFusionMinute(pos, {
+              cfg, tradeDate, bar: closedBar, bars: symInput.todayBars, vwap: closedVwap,
+              curRoll5, mktCumSlope5d: input.marketContext.mktCumSlope5d,
+              hasPriorityExit: exitReason !== null,
+            });
+            Object.assign(pos, minute.state);
+            exitReason ??= minute.exitReason;
+            pos.lastEvalDate = tradeDate;
+            pos.lastEvalMinuteIndex = closedBar.minuteIndex;
+            pos.updatedAt = input.timestampMs;
+            posChanged = true;
           }
 
-          if (exitReason !== null) {
+          if (exitReason !== null && !rev) {
             const retPct = liveRet * 100;
             const reasonLabel = getFusionExitReasonLabel(exitReason);
 
@@ -1440,7 +1311,7 @@ export class FusionStrategyEngine {
                   symbol: sym,
                   name: symInput.name,
                   tradeDate,
-                  minuteIndex: exitMinuteIdx,
+                  minuteIndex: liveMinute,
                   eventType: 'FUSION_SELL',
                   direction: null,
                   slope: null,
@@ -1493,7 +1364,7 @@ export class FusionStrategyEngine {
                   symbol: sym,
                   name: symInput.name,
                   tradeDate,
-                  minuteIndex: exitMinuteIdx,
+                  minuteIndex: liveMinute,
                   eventType: 'FUSION_SELL',
                   direction: null,
                   slope: null,
@@ -1519,63 +1390,7 @@ export class FusionStrategyEngine {
                 statusHint = `已触发${reasonLabel}`;
               }
             }
-          }
-        } else if (pos.side === 'REV' && isEtf) {
-          // === ETF 反 T 空底仓买回 ===
-          if (!enhanced && pos.entryDate === tradeDate) {
-            pos.entryDayMinPrice = Math.min(pos.entryDayMinPrice ?? livePrice, livePrice);
-          }
-
-          const entryP = pos.entryPrice!;
-          const liveRet = 1 - livePrice / entryP;
-          let exitReason: FusionExitReason | null = null;
-          let exitMinuteIdx = liveMinute;
-
-          if (pos.pendingExitReason !== null) {
-            exitReason = pos.pendingExitReason;
-          } else if (liveRet <= cfg.revStopLoss) {
-            exitReason = 'REV_STOP_LOSS';
-          }
-
-          if (isNewClosedMinute && closedBar !== null) {
-            const tClosed = closedBar.minuteIndex;
-            const inEntryBar = pos.entryDate === tradeDate && tClosed <= (pos.entryMinuteIndex ?? -1);
-            if (!inEntryBar) {
-              if (!enhanced && closedVwap !== null) {
-                if (closedBar.price <= closedVwap) {
-                  pos.seenBelowVwap = true;
-                }
-                pos.aboveVwapCount =
-                  closedBar.price > closedVwap * (1 + cfg.revVwapBuf) ? pos.aboveVwapCount + 1 : 0;
-              }
-              if (!enhanced) this.advanceDipRetestState(pos, closedBar.price, closedVwap, tClosed, curRoll5, cfg);
-
-              if (exitReason === null) {
-                exitReason = enhanced ? enhancedExit(
-                  pos, tradeDate, closedBar, new Map(symInput.todayBars.map((b) => [b.minuteIndex, b])),
-                  closedVwap ?? NaN, curRoll5, input.marketContext.mktCumSlope5d
-                ) : this.pickReverseExitReason({
-                  pos,
-                  tradeDate,
-                  t: tClosed,
-                  price: closedBar.price,
-                  vwap: closedVwap,
-                  bars: symInput.todayBars,
-                  mktCumSlope5d: input.marketContext.mktCumSlope5d,
-                  cfg,
-                });
-                if (exitReason !== null) {
-                  exitMinuteIdx = liveMinute;
-                }
-              }
-              pos.lastEvalDate = tradeDate;
-              pos.lastEvalMinuteIndex = tClosed;
-              pos.updatedAt = input.timestampMs;
-              posChanged = true;
-            }
-          }
-
-          if (exitReason !== null) {
+          } else if (exitReason !== null) {
             const retPct = liveRet * 100;
             const reasonLabel = getFusionExitReasonLabel(exitReason);
 
@@ -1612,7 +1427,7 @@ export class FusionStrategyEngine {
                   symbol: sym,
                   name: symInput.name,
                   tradeDate,
-                  minuteIndex: exitMinuteIdx,
+                  minuteIndex: liveMinute,
                   eventType: 'FUSION_BUY',
                   direction: null,
                   slope: null,
@@ -1666,7 +1481,7 @@ export class FusionStrategyEngine {
                   symbol: sym,
                   name: symInput.name,
                   tradeDate,
-                  minuteIndex: exitMinuteIdx,
+                  minuteIndex: liveMinute,
                   eventType: 'FUSION_BUY',
                   direction: null,
                   slope: null,
@@ -1743,390 +1558,5 @@ export class FusionStrategyEngine {
       symbolStates,
       decisions,
     };
-  }
-
-  private checkEntryConditions(params: {
-    bars: readonly FusionBarPoint[];
-    roll5Map: ReadonlyMap<number, number>;
-    t: number;
-    price: number;
-    vwap: number;
-    curRoll5: number;
-    marketContext: FusionMarketContext;
-    cfg: FusionStrategyConfig;
-  }): { matched: boolean; summary: string } {
-    const { bars, roll5Map, t, price, vwap, curRoll5, marketContext, cfg } = params;
-
-    const prevW = roll5Map.get(t - cfg.etfW);
-    if (prevW === undefined) return { matched: false, summary: '前序量比不可用' };
-    let minPrior = Number.POSITIVE_INFINITY;
-    for (let k = t - cfg.etfShrinkL; k <= t - 1; k++) {
-      const val = roll5Map.get(k);
-      if (val !== undefined && val < minPrior) {
-        minPrior = val;
-      }
-    }
-    const etfS2e =
-      minPrior <= cfg.etfShrinkTh &&
-      curRoll5 >= cfg.etfExpandTh &&
-      curRoll5 - prevW >= cfg.etfTurnDelta &&
-      curRoll5 <= cfg.etfSpikeCap;
-    if (!etfS2e) return { matched: false, summary: '缩转放条件未满足' };
-
-    if (cfg.mktFilterMode === 'proj_rising') {
-      if (
-        marketContext.mktProjJumpYi5 === null ||
-        marketContext.mktProjJumpYi5 < cfg.mktFilterTh
-      ) {
-        return { matched: false, summary: '大盘预测变化未通过' };
-      }
-    } else if (cfg.mktFilterMode === 'not_shrinking_hard') {
-      if (
-        marketContext.mktCumPctPrev === null ||
-        marketContext.mktCumPctPrev < cfg.mktFilterTh
-      ) {
-        return { matched: false, summary: '大盘累计量能未通过' };
-      }
-    }
-
-    const barByMin = new Map<number, FusionBarPoint>();
-    for (const b of bars) barByMin.set(b.minuteIndex, b);
-    let min3Prev = Number.POSITIVE_INFINITY;
-    for (let k = t - 3; k <= t - 1; k++) {
-      const bp = barByMin.get(k);
-      if (bp && bp.price < min3Prev) min3Prev = bp.price;
-    }
-    const vwapOk =
-      price > vwap &&
-      (cfg.etfStrategy === 'D' || min3Prev <= vwap * (1 + cfg.vwapProx)) &&
-      price <= vwap * (1 + cfg.maxVwapDist);
-    if (!vwapOk) {
-      const summary = price <= vwap ? '未站上均价线'
-        : cfg.etfStrategy !== 'D' && min3Prev > vwap * (1 + cfg.vwapProx) ? '近三分钟未贴线' : '高于均价线过远';
-      return { matched: false, summary };
-    }
-
-    if (cfg.antiKnife) {
-      const bpPrev5 = barByMin.get(t - cfg.etfW);
-      if (!bpPrev5 || bpPrev5.price <= 0 || price <= bpPrev5.price) {
-        return { matched: false, summary: '正向动量不足' };
-      }
-    }
-
-    const mktNote =
-      cfg.mktFilterMode === 'proj_rising' && marketContext.mktProjJumpYi5 !== null
-        ? `大盘预测斜率 ${marketContext.mktProjJumpYi5 >= 0 ? '+' : ''}${marketContext.mktProjJumpYi5.toFixed(0)}亿`
-        : '大盘量能通过';
-    return {
-      matched: true,
-      summary: `缩转放(${minPrior.toFixed(2)}→${curRoll5.toFixed(2)}x) + 站上均价线 + ${mktNote}`,
-    };
-  }
-
-  private checkReverseEntryConditions(params: {
-    bars: readonly FusionBarPoint[];
-    roll5Map: ReadonlyMap<number, number>;
-    t: number;
-    price: number;
-    vwap: number;
-    curRoll5: number;
-    marketContext: FusionMarketContext;
-    cfg: FusionStrategyConfig;
-  }): { matched: boolean; summary: string } {
-    const { bars, roll5Map, t, price, vwap, curRoll5, marketContext, cfg } = params;
-
-    const prevW = roll5Map.get(t - cfg.etfW);
-    if (prevW === undefined) return { matched: false, summary: '前序量比不可用' };
-    let minPrior = Number.POSITIVE_INFINITY;
-    for (let k = t - cfg.etfShrinkL; k <= t - 1; k++) {
-      const val = roll5Map.get(k);
-      if (val !== undefined && val < minPrior) {
-        minPrior = val;
-      }
-    }
-    const etfDropExpand =
-      minPrior <= cfg.revShrinkTh &&
-      curRoll5 >= cfg.revExpandTh &&
-      curRoll5 - prevW >= cfg.revTurnDelta &&
-      curRoll5 <= cfg.revSpikeCap;
-    if (!etfDropExpand) return { matched: false, summary: '缩转放条件未满足' };
-
-    if (
-      marketContext.mktProjJumpYi5 === null ||
-      marketContext.mktProjJumpYi5 > cfg.revMktTh
-    ) {
-      return { matched: false, summary: '大盘预测变化未通过' };
-    }
-
-    const barByMin = new Map<number, FusionBarPoint>();
-    for (const b of bars) barByMin.set(b.minuteIndex, b);
-    let max3Prev = Number.NEGATIVE_INFINITY;
-    for (let k = t - 3; k <= t - 1; k++) {
-      const bp = barByMin.get(k);
-      if (bp && bp.price > max3Prev) max3Prev = bp.price;
-    }
-    const vwapBreakOk =
-      price < vwap &&
-      (cfg.etfStrategy === 'D' || max3Prev >= vwap * (1 - cfg.revVwapProx)) &&
-      price >= vwap * (1 - cfg.revMaxVwapDist);
-    if (!vwapBreakOk) {
-      const summary = price >= vwap ? '未跌破均价线'
-        : cfg.etfStrategy !== 'D' && max3Prev < vwap * (1 - cfg.revVwapProx) ? '近三分钟未贴线' : '低于均价线过远';
-      return { matched: false, summary };
-    }
-
-    const bpPrev5 = barByMin.get(t - cfg.etfW);
-    if (!bpPrev5 || bpPrev5.price <= 0 || price >= bpPrev5.price) {
-      return { matched: false, summary: '反向动量不足' };
-    }
-
-    const mktNote = `大盘预测斜率 ${marketContext.mktProjJumpYi5 >= 0 ? '+' : ''}${marketContext.mktProjJumpYi5.toFixed(0)}亿`;
-    return {
-      matched: true,
-      summary: `放量砸盘(${minPrior.toFixed(2)}→${curRoll5.toFixed(2)}x) + 跌破均价线 + ${mktNote}`,
-    };
-  }
-
-  private advanceSurgeState(
-    pos: FusionPositionRow,
-    pv: number,
-    vwap: number | null,
-    t: number,
-    curRoll5: number | null,
-    cfg: FusionStrategyConfig
-  ): void {
-    const refHigh = pos.refHigh ?? pv;
-    if (!pos.inSurge) {
-      if (pv >= refHigh) {
-        pos.refHigh = pv;
-        pos.troughSinceHigh = pv;
-        pos.seenPullback = false;
-      } else {
-        const trough = Math.min(pos.troughSinceHigh ?? pv, pv);
-        pos.troughSinceHigh = trough;
-        if (refHigh > 0 && (refHigh - trough) / refHigh >= cfg.pbPct) {
-          pos.seenPullback = true;
-        }
-        const reboundHit =
-          pv >= refHigh * (1 - cfg.nearHighPct) ||
-          (trough > 0 && (pv - trough) / trough >= 0.003 && (vwap === null || pv >= vwap));
-        if (pos.seenPullback && reboundHit) {
-          pos.inSurge = true;
-          pos.surgeStartMinuteIndex = t;
-          pos.surgeMaxPrice = pv;
-          pos.surgeVolSum = curRoll5 !== null && Number.isFinite(curRoll5) ? curRoll5 : 1.0;
-          pos.surgeVolCount = 1;
-        }
-      }
-    } else {
-      if (pos.surgeMaxPrice === null || pv > pos.surgeMaxPrice) {
-        pos.surgeMaxPrice = pv;
-      }
-      if (curRoll5 !== null && Number.isFinite(curRoll5)) {
-        pos.surgeVolSum += curRoll5;
-        pos.surgeVolCount += 1;
-      }
-    }
-  }
-
-  private advanceDipRetestState(
-    pos: FusionPositionRow,
-    pv: number,
-    vwap: number | null,
-    t: number,
-    curRoll5: number | null,
-    cfg: FusionStrategyConfig
-  ): void {
-    const refLow = pos.refLow ?? pv;
-    if (!pos.inDipRetest) {
-      if (pv <= refLow) {
-        pos.refLow = pv;
-        pos.peakSinceLow = pv;
-        pos.seenBounce = false;
-      } else {
-        const peak = Math.max(pos.peakSinceLow ?? pv, pv);
-        pos.peakSinceLow = peak;
-        if (refLow > 0 && (pv - refLow) / refLow >= cfg.revPbPct) {
-          pos.seenBounce = true;
-        }
-        const retestHit =
-          pv <= refLow * (1 + cfg.revNearLowPct) ||
-          (peak > 0 && (peak - pv) / peak >= 0.003 && (vwap === null || pv <= vwap));
-        if (pos.seenBounce && retestHit) {
-          pos.inDipRetest = true;
-          pos.retestStartMinuteIndex = t;
-          pos.retestMinPrice = pv;
-          pos.retestVolSum = curRoll5 !== null && Number.isFinite(curRoll5) ? curRoll5 : 1.0;
-          pos.retestVolCount = 1;
-        }
-      }
-    } else {
-      if (pos.retestMinPrice === null || pv < pos.retestMinPrice) {
-        pos.retestMinPrice = pv;
-      }
-      if (curRoll5 !== null && Number.isFinite(curRoll5)) {
-        pos.retestVolSum += curRoll5;
-        pos.retestVolCount += 1;
-      }
-    }
-  }
-
-  private pickExitReason(params: {
-    pos: FusionPositionRow;
-    tradeDate: string;
-    t: number;
-    price: number;
-    vwap: number | null;
-    bars: readonly FusionBarPoint[];
-    mktCumSlope5d: number | null;
-    cfg: FusionStrategyConfig;
-  }): FusionExitReason | null {
-    const { pos, tradeDate, t, price, vwap, bars, mktCumSlope5d, cfg } = params;
-    if (pos.pendingExitReason !== null) {
-      return pos.pendingExitReason;
-    }
-
-    const entryP = pos.entryPrice!;
-    const retNow = price / entryP - 1;
-
-    if (retNow <= cfg.stopLoss) {
-      return 'STOP_LOSS';
-    }
-
-    if (pos.belowVwapCount >= cfg.vwapConfirm) {
-      if (pos.entryDate === tradeDate) {
-        if (pos.seenAboveVwap && t >= (pos.entryMinuteIndex ?? 0) + cfg.d1Grace) {
-          return 'ACT15_T2_VWAP_BREAK';
-        }
-      } else if (t >= cfg.d2Grace) {
-        return 'ACT15_T2_VWAP_BREAK';
-      }
-    }
-
-    if (
-      pos.inSurge &&
-      pos.surgeStartMinuteIndex !== null &&
-      t - pos.surgeStartMinuteIndex >= cfg.tWait
-    ) {
-      const surgeMax = pos.surgeMaxPrice ?? price;
-      const refHigh = pos.refHigh ?? price;
-      if (surgeMax <= refHigh * (1 + cfg.brkEps)) {
-        const avgRv = pos.surgeVolSum / Math.max(pos.surgeVolCount, 1);
-        if (avgRv <= cfg.shrinkExitThresh) {
-          return 'ACT15_T1_NO_NEW_HIGH';
-        }
-        if (surgeMax > refHigh) {
-          pos.refHigh = surgeMax;
-        }
-        pos.inSurge = false;
-        pos.seenPullback = false;
-        pos.troughSinceHigh = price;
-      } else {
-        pos.refHigh = surgeMax;
-        pos.inSurge = false;
-        pos.seenPullback = false;
-        pos.troughSinceHigh = price;
-      }
-    }
-
-    if (cfg.enableR1D2 && t > 119 && mktCumSlope5d !== null && mktCumSlope5d <= cfg.r1D2Slope) {
-      let amHigh = 0;
-      for (const b of bars) {
-        if (b.minuteIndex <= 119 && b.price > amHigh) {
-          amHigh = b.price;
-        }
-      }
-      if (amHigh > 0 && price >= amHigh * 0.999) {
-        return 'ACT15_T3_VOL_STALL';
-      }
-    }
-
-    if (t >= 234) {
-      if (pos.holdTradingDays >= cfg.maxHoldDays) {
-        return pos.holdTradingDays === 0 ? 'EOD_FORCE_T0' : 'NEXT_DAY_FORCE_T1';
-      }
-      if (cfg.overnightGate === 'above_vwap' && vwap !== null && price < vwap) {
-        return 'EOD_GATE_EXIT';
-      }
-    }
-
-    return null;
-  }
-
-  private pickReverseExitReason(params: {
-    pos: FusionPositionRow;
-    tradeDate: string;
-    t: number;
-    price: number;
-    bars: readonly FusionBarPoint[];
-    vwap: number | null;
-    mktCumSlope5d: number | null;
-    cfg: FusionStrategyConfig;
-  }): FusionExitReason | null {
-    const { pos, tradeDate, t, price, bars, mktCumSlope5d, cfg } = params;
-    if (pos.pendingExitReason !== null) {
-      return pos.pendingExitReason;
-    }
-
-    const entryP = pos.entryPrice!;
-    const retNow = 1 - price / entryP;
-
-    if (retNow <= cfg.revStopLoss) {
-      return 'REV_STOP_LOSS';
-    }
-
-    if (pos.aboveVwapCount >= cfg.revVwapConfirm) {
-      if (pos.entryDate === tradeDate) {
-        if (pos.seenBelowVwap && t >= (pos.entryMinuteIndex ?? 0) + cfg.revD1Grace) {
-          return 'REV_RECLAIM_VWAP';
-        }
-      } else if (t >= cfg.revD2Grace) {
-        return 'REV_RECLAIM_VWAP';
-      }
-    }
-
-    if (
-      pos.inDipRetest &&
-      pos.retestStartMinuteIndex !== null &&
-      t - pos.retestStartMinuteIndex >= cfg.revTWait
-    ) {
-      const retestMin = pos.retestMinPrice ?? price;
-      const refLow = pos.refLow ?? price;
-      if (retestMin >= refLow * (1 - cfg.revBrkEps)) {
-        const avgRv = pos.retestVolSum / Math.max(pos.retestVolCount, 1);
-        if (avgRv <= cfg.revShrinkExitThresh) {
-          return 'REV_T1_NO_NEW_LOW';
-        }
-        if (retestMin < refLow) {
-          pos.refLow = retestMin;
-        }
-        pos.inDipRetest = false;
-        pos.seenBounce = false;
-        pos.peakSinceLow = price;
-      } else {
-        pos.refLow = retestMin;
-        pos.inDipRetest = false;
-        pos.seenBounce = false;
-        pos.peakSinceLow = price;
-      }
-    }
-
-    if (t > 119 && mktCumSlope5d !== null && mktCumSlope5d >= cfg.revT3Slope) {
-      let amLow = Number.POSITIVE_INFINITY;
-      for (const b of bars) {
-        if (b.minuteIndex <= 119 && b.price < amLow) {
-          amLow = b.price;
-        }
-      }
-      if (Number.isFinite(amLow) && amLow > 0 && price <= amLow * 1.001) {
-        return 'REV_T3_VOL_RECOVER';
-      }
-    }
-
-    if (t >= 234 && pos.holdTradingDays >= cfg.revMaxHoldDays) {
-      return pos.holdTradingDays === 0 ? 'REV_EOD_FORCE_T0' : 'REV_NEXT_DAY_FORCE_T1';
-    }
-
-    return null;
   }
 }

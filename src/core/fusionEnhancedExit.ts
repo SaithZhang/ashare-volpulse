@@ -1,8 +1,10 @@
 /** D 互斥版退出，改编自 harryzhu123 Fusion 12.28 (3dac1c8)。
  * 使用本地闭合分钟和累计份额，直接返回信号，开板顺延及实时止损由主引擎统一处理。
  */
-import type { FusionExitReason, FusionPositionRow, FusionRetest } from '../shared/types';
-import type { FusionBarPoint } from './fusionStrategyEngine';
+import type { FusionExitReason, FusionRetest } from '../shared/types';
+import type {
+  FusionBarPoint, FusionMinuteInput, FusionMinuteResult, FusionRulePosition,
+} from './fusionRuleTypes';
 
 const EPS = 1e-10;
 
@@ -80,8 +82,28 @@ function dayExtreme(bars: ReadonlyMap<number, FusionBarPoint>, end: number, rev:
   return Number.isFinite(extreme) ? extreme : NaN;
 }
 
+export function advanceEnhancedMinute(
+  position: Readonly<FusionRulePosition>, input: FusionMinuteInput
+): FusionMinuteResult {
+  if (input.hasPriorityExit) return { exitReason: null, state: {} };
+  // 探针数组会在观察期内更新，不能与输入快照共享引用。
+  const row = { ...position, tracking: structuredClone(position.tracking) };
+  const { tradeDate, bar, bars, vwap, curRoll5, mktCumSlope5d } = input;
+  const exitReason = enhancedExit(
+    row, tradeDate, bar, new Map(bars.map((b) => [b.minuteIndex, b])),
+    vwap ?? NaN, curRoll5, mktCumSlope5d
+  );
+  const { tracking, entryDayMaxPrice, entryDayMinPrice, seenAboveVwap, seenBelowVwap,
+    aboveVwapCount, belowVwapCount } = row;
+  return { exitReason, state: {
+    tracking, entryDayMaxPrice, entryDayMinPrice, seenAboveVwap, seenBelowVwap,
+    aboveVwapCount, belowVwapCount,
+  } };
+}
+
+// 兼容原有原地推进函数；纯策略入口只向它传入独立副本。
 export function enhancedExit(
-  row: FusionPositionRow, date: string, bar: FusionBarPoint,
+  row: FusionRulePosition, date: string, bar: FusionBarPoint,
   bars: ReadonlyMap<number, FusionBarPoint>, vwap: number, ratio: number | null,
   slope: number | null
 ): FusionExitReason | null {
