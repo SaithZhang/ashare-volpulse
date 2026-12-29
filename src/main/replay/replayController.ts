@@ -1,5 +1,5 @@
 import { isFusionAlertEventType } from '../../core/fusionStrategyEngine';
-import { LAST_MINUTE_INDEX, timestampToMinuteIndex } from '../../core/tradingClock';
+import { getShanghaiParts, LAST_MINUTE_INDEX, timestampToMinuteIndex } from '../../core/tradingClock';
 import {
   DEFAULT_REPLAY_SPEED,
   MARKET_TOTAL_SYMBOL,
@@ -25,6 +25,8 @@ import type {
 } from '../../shared/pluginTypes';
 import type {
   AlertDispatchPayload,
+  ComparisonChoice,
+  StrategyComparison,
   MonitorConfig,
   ReplayAvailableDateInfo,
   ReplayFusionSignal,
@@ -43,7 +45,7 @@ import type {
 } from '../plugins';
 import type { AppDatabase } from '../storage/database';
 import { sanitizeMonitorConfig } from '../storage/monitorSettingsStore';
-import { StrategyReplay } from './strategyReplay';
+import { observationStep, StrategyReplay } from './strategyReplay';
 import {
   DayReplayEngine,
   resolvePrevReplayTradeDate,
@@ -242,6 +244,8 @@ export function sliceSparseReplayPluginOutput(
 export class InteractiveReplayController {
   private readonly db: AppDatabase;
   private readonly strategy: StrategyReplay;
+  private readonly comparisons = new Map<string, StrategyReplay>();
+  private comparisonPlugins?: { key: string; result: Promise<SparseReplayPluginResult> };
   private readonly getLiveMonitorConfig: () => MonitorConfig;
   private readonly pluginHost?: PluginHost;
   private readonly onStateUpdate?: (state: ReplaySessionState) => void;
@@ -682,6 +686,7 @@ export class InteractiveReplayController {
   }
 
   syncWatchlistChanged(): void {
+    this.comparisonPlugins = undefined;
     if (!this.loadedTradeDate) return;
     if (this.playing) {
       this.pendingRefresh = true;
@@ -704,6 +709,7 @@ export class InteractiveReplayController {
   /** 当调度器在后台新落盘分钟线或竞价快照时按需重算回放缓存（播放中延后至停播时生效，不打断播放） */
   notifyRecordedDataUpdated(updatedDates?: readonly string[]): void {
     this.strategy.invalidate(updatedDates);
+    for (const comparison of this.comparisons.values()) comparison.invalidate(updatedDates);
     if (!this.loadedTradeDate) return;
     const loadedDate = this.loadedTradeDate;
     const relevant =
@@ -830,13 +836,71 @@ export class InteractiveReplayController {
     }
   }
 
-  private async recomputeFramesAsync(
-    tradeDate: string,
-    params: ReplayMonitorParams,
-    liveConfig: MonitorConfig,
-    generation: number
-  ): Promise<boolean> {
-    const engine = new DayReplayEngine({
+  /** 只读投影。时钟由主进程提供，策略之间不复用持仓，不调用选择、播放或派发接口。 */
+  async compareStrategies(choices: ComparisonChoice[], live?: { date: string; until: number }): Promise<StrategyComparison | null> {
+    const tradeDate = live?.date ?? this.loadedTradeDate;
+    if (!tradeDate || (!live && !this.cachedFrames.length)) return null;
+    if (!Array.isArray(choices) || choices.length > 4) throw new Error('对照策略数量无效');
+    const step = live ? observationStep(tradeDate, live.until) : this.currentStepIndex;
+    const config = this.getLiveMonitorConfig();
+    const plugins = this.listReplayAvailablePlugins().filter(p => p.scope.includes('watchlist'))
+      .map(({ id, name }) => ({ id, name }));
+    const result: StrategyComparison = { tradeDate, step, plugins, native: {}, markers: [], warnings: [] };
+    const ids: string[] = [];
+    for (const choice of new Set(choices)) {
+      if (!isNativeStrategy(choice)) {
+        const plugin = plugins.find(p => choice === 'plugin:' + p.id);
+        if (!plugin) result.warnings.push('所选插件不可用，请重新选择');
+        else ids.push(plugin.id);
+        continue;
+      }
+      const key = (live ? 'live:' : 'replay:') + choice;
+      let engine = this.comparisons.get(key);
+      if (!engine) {
+        engine = new StrategyReplay(this.db);
+        this.comparisons.set(key, engine);
+      }
+      engine.load(tradeDate, config.fusionStrategy, choice, live ? step : undefined);
+      result.native[choice] = engine.visible(step);
+    }
+    if (!ids.length || !this.pluginHost) return result;
+    // 插件直接消费当根分钟，实时时钟下排除尚未闭合的最后一根。
+    let through = step;
+    if (live) {
+      const { dateStr, secondsOfDay } = getShanghaiParts(live.until);
+      const continuous = secondsOfDay < 11.5 * 3600 || secondsOfDay >= 13 * 3600;
+      if (dateStr === tradeDate && continuous && secondsOfDay < 15 * 3600) through--;
+      if (through < 1) return result;
+    }
+    const generation = this.computeGeneration;
+    const params = live ? extractReplayParams(config) : this.getEffectiveParams();
+    const key = JSON.stringify([tradeDate, generation, live ? [through, this.db.intradayRevision] : null,
+      ids.map(id => [id, this.pluginHost!.getPluginRevision(id)]), params]);
+    try {
+      if (this.comparisonPlugins?.key !== key) {
+        const engine = live ? this.createDayEngine(tradeDate, params, config) : null;
+        const frames = engine ? engine.computeAllFrames(through) : this.cachedFrames;
+        const req = this.buildReplayPluginRequest(generation, tradeDate,
+          engine ? engine.getPrevTradeDate() : this.loadedPrevTradeDate, params, config, frames, ids,
+          live ? 'compare-live' : 'compare-replay');
+        // 复用隔离的回放 Worker。只保存对照结果，不并入原回放的声音、角标和告警。
+        this.comparisonPlugins = { key, result: this.pluginHost.runReplayDay(req) };
+      }
+      const data = await this.comparisonPlugins.result;
+      if (generation !== this.computeGeneration || data.tradeDate !== tradeDate) return null;
+      if (data.error) result.warnings.push(data.error);
+      for (const stat of data.stats) if (stat.error) result.warnings.push(stat.pluginName + ' · ' + stat.error);
+      result.markers = data.signals.filter(s => ids.includes(s.pluginId) && s.stepIndex <= through &&
+        /^[BS]$/i.test((s.chartMarker?.label ?? s.tag).trim()));
+    } catch {
+      if (this.comparisonPlugins?.key === key) this.comparisonPlugins = undefined;
+      result.warnings.push('JS 插件重演失败');
+    }
+    return result;
+  }
+
+  private createDayEngine(tradeDate: string, params: ReplayMonitorParams, liveConfig: MonitorConfig) {
+    return new DayReplayEngine({
       database: this.db,
       tradeDate,
       stepIntervalMs: computeReplayStepIntervalMs(this.speed),
@@ -860,6 +924,15 @@ export class InteractiveReplayController {
       },
     });
 
+  }
+
+  private async recomputeFramesAsync(
+    tradeDate: string,
+    params: ReplayMonitorParams,
+    liveConfig: MonitorConfig,
+    generation: number
+  ): Promise<boolean> {
+    const engine = this.createDayEngine(tradeDate, params, liveConfig);
     const frames = engine.computeAllFrames();
     const resolvedTradeDate = engine.getTradeDate();
     const resolvedPrevDate = engine.getPrevTradeDate();
@@ -1001,7 +1074,8 @@ export class InteractiveReplayController {
     params: ReplayMonitorParams,
     liveConfig: MonitorConfig,
     frames: readonly ReplayStepResult[],
-    selectedPluginIds: readonly string[]
+    selectedPluginIds: readonly string[],
+    mode: 'normal' | 'compare-live' | 'compare-replay' = 'normal'
   ): WorkerReplayDayRequest {
     const snap = this.pluginHost!.getSnapshot();
     const selectedSet = new Set(selectedPluginIds);
@@ -1010,7 +1084,7 @@ export class InteractiveReplayController {
     for (const item of snap.plugins) {
       if (!selectedSet.has(item.id) || item.status === 'MODIFIED_PENDING_CONFIRM' ||
           !item.manifest?.supportsReplay || !item.manifest.hooks.evaluate) continue;
-      const overrideCfg = this.pluginConfigOverrides[item.id];
+      const overrideCfg = mode === 'compare-live' ? undefined : this.pluginConfigOverrides[item.id];
       const effectiveCfg = sanitizeConfigValues(
         item.manifest.configSchema,
         overrideCfg ?? item.configValues
@@ -1068,7 +1142,8 @@ export class InteractiveReplayController {
         prevAuctionTurnover: prevAuctionRow?.auctionTurnover ?? null,
         prevFullDayTurnover,
         prevClose,
-        alertEnabled,
+        // 仅让隔离 Worker 产出观察点，不能因主提醒关闭而漏掉静默 B/S。
+        alertEnabled: mode === 'normal' ? alertEnabled : true,
       };
     };
 
@@ -1108,7 +1183,7 @@ export class InteractiveReplayController {
       generation,
       tradeDate,
       prevTradeDate,
-      alertsEnabled: params.alertsEnabled,
+      alertsEnabled: mode === 'normal' ? params.alertsEnabled : true,
       plugins,
       indices,
       watchlist,

@@ -633,7 +633,7 @@ export class DayReplayEngine {
   }
 
   /** 同步静默计算 09:25 → 15:00 全天 241 帧快照（不触发外部回调，供独立控制台缓存与 Seek 使用） */
-  computeAllFrames(): ReplayStepResult[] {
+  computeAllFrames(throughStep = TOTAL_REPLAY_STEPS - 1): ReplayStepResult[] {
     this.stop();
     this.reloadWatchlistAndPreload();
     this.currentStepIndex = -1;
@@ -643,7 +643,7 @@ export class DayReplayEngine {
     this.suppressCallbacks = true;
     try {
       const frames: ReplayStepResult[] = [];
-      for (let s = 0; s < TOTAL_REPLAY_STEPS; s++) {
+      for (let s = 0; s < TOTAL_REPLAY_STEPS && s <= throughStep; s++) {
         const res = this.stepNext();
         if (!res) break;
         frames.push(res);

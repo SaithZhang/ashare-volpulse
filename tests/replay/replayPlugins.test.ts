@@ -88,6 +88,53 @@ afterEach(async () => {
 });
 
 describe('InteractiveReplayController plugin integration (anti-look-ahead, sparse Seek & race guard)', () => {
+  it('静默插件只取 B/S，盘中等待闭合，复盘按帧截断，不改变已有提醒开关', async () => {
+    const root = makeTempDir('volpulse-compare-');
+    const db = new AppDatabase(':memory:');
+    dbsToClose.push(db);
+    const date = '2026-11-25';
+    db.upsertTradingDays([{ date, isOpen: true }]);
+    db.upsertWatchlistItem({ symbol: '600519.SH', name: '测试', sortOrder: 0, alertEnabled: false, customThresholdsJson: null });
+    seedReplayDay(db, date);
+    const host = new PluginHost({
+      userDataDir: root, database: db, workerEntryPath: WORKER_ENTRY_PATH,
+      secretStore: new PluginSecretStore({ encryptedFilePath: path.join(root, 'secrets.enc'), safeStorage: makeFakeSafeStorage() }),
+      transportFactory: createNodeChildProcessTransportFactory(),
+    });
+    hostsToDispose.push(host);
+    const file = path.join(root, 'bs.js');
+    fs.writeFileSync(file, `export default {
+      apiVersion: 1, id: 'test.bs', name: '观察点', version: '1.0.0', description: '时间边界',
+      scope: ['watchlist'], supportsReplay: true,
+      evaluate(ctx) {
+        const tag = ({ 2: '观察', 10: 'B', 121: 'S' })[ctx.slotIndex];
+        if (!tag) return {};
+        return { signals: [{ symbol: '600519.SH', signalKey: 'sig-' + tag, tone: 'up', tag, message: tag }] };
+      }
+    }`);
+    const install = await host.commitImport(host.previewImportFile(file).previewToken, { enabled: false, replayEnabled: false });
+    expect(install.ok).toBe(true);
+    const controller = new InteractiveReplayController({
+      database: db, pluginHost: host, getLiveMonitorConfig: () => ({ ...DEFAULT_MONITOR_CONFIG, alertsEnabled: false }),
+    });
+    const loaded = await controller.loadDate(date);
+    const view = async (time?: string) => (await controller.compareStrategies(['plugin:test.bs'],
+      time ? {date, until: Date.parse(date + 'T' + time + '+08:00')} : undefined))?.markers.map(s => s.tag);
+    expect(await view('09:39:59')).toEqual([]);
+    expect(await view('09:40:00')).toEqual(['B']);
+    expect(await view('12:59:59')).toEqual(['B']);
+    expect(await view('13:00:00')).toEqual(['B']);
+    expect(await view('13:01:00')).toEqual(['B', 'S']);
+    expect(await view()).toEqual(['B', 'S']);
+    await controller.seek(120);
+    expect(await view()).toEqual(['B']);
+    expect(controller.getState().newlyTriggeredAlerts).toEqual([]);
+    expect(controller.getState().replayPlugins?.enabledPluginIds).toEqual(loaded.replayPlugins?.enabledPluginIds);
+    expect(db.getWatchlist()[0].alertEnabled).toBe(false);
+    expect(db.getAlertEvents()).toEqual([]);
+    controller.dispose();
+  });
+
   it('enforces strict anti-look-ahead across all 241 frames, runs REPLAY lifecycle with empty secrets and zero onAlert/onSchedule/DB writes, and slices sparse overlays deterministically', async () => {
     const root = makeTempDir('volpulse-replay-probe-');
     const userDataDir = path.join(root, 'userData');

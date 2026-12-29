@@ -893,6 +893,17 @@ export type ReplayTriggerReason = 'init' | 'load' | 'play' | 'seek' | 'step' | '
 export type ObservationStrategy = 'stock' | 'stock-trail' | EtfStrategy;
 export type ReplayNativeStrategy = 'current' | ObservationStrategy;
 export type ReplayStrategyChoice = ReplayNativeStrategy | 'recorded' | `plugin:${string}`;
+export type ComparisonChoice = Exclude<ReplayStrategyChoice, 'recorded'>;
+
+/** 仅供详情页画点，不进入回放告警队列或实盘事件流。 */
+export interface StrategyComparison {
+  tradeDate: string;
+  step: number;
+  native: Partial<Record<ReplayNativeStrategy, ReplayStrategyState>>;
+  plugins: { id: string; name: string }[];
+  markers: import('./pluginTypes').ReplayPluginTriggeredSignal[];
+  warnings: string[];
+}
 
 /** 做 T 标记。策略重演与盘中提醒分开传输，均不参与回放告警派发。 */
 export type ReplayFusionSignal = AlertEventRow & {

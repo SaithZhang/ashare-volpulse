@@ -45,6 +45,13 @@ function pendingEntries(day?: StrategyDay): ReplayFusionSignal[] {
   return [...pending.values()];
 }
 
+export function observationStep(date: string, now: number): number {
+  const { dateStr, secondsOfDay } = getShanghaiParts(now);
+  return date < dateStr || (date === dateStr && secondsOfDay >= 15 * 3600) ? 240
+    : date > dateStr || secondsOfDay < 9.5 * 3600 ? 0
+    : (timestampToMinuteIndex(now) ?? 119) + 1;
+}
+
 /** 仅从分钟行情构建独立的连续交易日模拟仓。绝不水合实盘仓位、已发规则键或用户操作。 */
 export class StrategyReplay {
   private readonly days = new Map<string, StrategyDay>();
@@ -64,10 +71,7 @@ export class StrategyReplay {
 
   /** 按需重建今天的闭合分钟。同一分钟发生补数时也重算，不把盘中半天缓存留给次日。 */
   observe(date: string, settings: FusionStrategyConfig | undefined, choice: ObservationStrategy, now: number) {
-    const { dateStr, secondsOfDay } = getShanghaiParts(now);
-    const step = date < dateStr || (date === dateStr && secondsOfDay >= 15 * 3600) ? 240
-      : date > dateStr || secondsOfDay < 9.5 * 3600 ? 0
-      : (timestampToMinuteIndex(now) ?? 119) + 1;
+    const step = observationStep(date, now);
     this.load(date, settings, choice, step);
     return { ...this.visible(step), tradeDate: date, step };
   }

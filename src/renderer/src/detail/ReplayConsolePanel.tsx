@@ -47,6 +47,7 @@ import {
 } from '../utils/format';
 import { EnergyDualChart } from './EnergyDualChart';
 import { ReplayTradeList } from './ReplayTradeList';
+import { StrategyComparePanel } from './StrategyComparePanel';
 
 interface NumericParamDraftStrings {
   expandThresholdPct: string;
@@ -293,6 +294,7 @@ export function ReplayConsoleContent({
   const chartPanel = useRef<HTMLElement>(null);
   const lastSimulation = useRef<ReplayStrategyChoice>('current');
   const [pluginsPanelOpen, setPluginsPanelOpen] = useState<boolean>(false);
+  const [comparing, setComparing] = useState(false);
   const [pluginInputDrafts, setPluginInputDrafts] = useState<Record<string, string>>({});
   const market = replayState?.marketState ?? null;
   const replayPlugins = replayState?.replayPlugins ?? null;
@@ -468,6 +470,10 @@ export function ReplayConsoleContent({
           </div>
 
           <div className="replay-toolbar-right">
+            <button type="button" className={'btn btn-sm' + (comparing ? ' btn-accent' : '')}
+              disabled={!market} aria-pressed={comparing} onClick={() => setComparing(!comparing)}>
+              {comparing ? '‹ 返回单策略' : '多策略对照'}
+            </button>
             <button
               type="button"
               className={`btn btn-sm ${replayMuted ? '' : 'btn-accent'}`}
@@ -749,7 +755,7 @@ export function ReplayConsoleContent({
       )}
 
       {/* 标的切换胶囊（附带截至当前已触发回放告警计数） */}
-      {market && (
+      {market && !comparing && (
         <div className="symbol-pills">
           <button
             type="button"
@@ -906,7 +912,7 @@ export function ReplayConsoleContent({
               <span>15:00</span>
             </div>
           </div>
-          <div className="trade-mode">
+          {!comparing && <div className="trade-mode">
             <strong>信号</strong>
             <div className="segmented-group">
               <button type="button" aria-pressed={!recorded} disabled={busy}
@@ -957,8 +963,8 @@ export function ReplayConsoleContent({
                 当前标的不适用，查看 {target}
               </button> : <span className="tone-warn">自选中暂无适用标的</span>
             )}
-          </div>
-          {pluginMode && selectedPlugin && (
+          </div>}
+          {!comparing && pluginMode && selectedPlugin && (
             <div className="replay-plugin-focus">
               <span className="replay-signal-note">{selectedPlugin.description}</span>
               <div className="replay-plugin-points">
@@ -984,6 +990,9 @@ export function ReplayConsoleContent({
         </section>
       )}
 
+      {comparing && market && replayState ? (
+        <StrategyComparePanel market={market} replay={replayState} symbol={selectedSymbol} onSeek={onSeek}/>
+      ) : <>
       {/* 当前选中标的指标卡 */}
       {market && (
         <section className="panel-card compact-card">
@@ -1678,6 +1687,7 @@ export function ReplayConsoleContent({
           )}
         </section>
       )}
+      </>}
     </div>
   );
 }

@@ -17,6 +17,7 @@ import type {
   FusionPositionRow,
   FusionTradeSide,
   ObservationStrategy,
+  ComparisonChoice,
 } from '../../shared/types';
 import { StrategyReplay } from '../replay/strategyReplay';
 import { parseEtfSelection } from '../storage/watchlistService';
@@ -25,6 +26,17 @@ import type { MainIpcContext } from './types';
 /** 注册 Fusion 做 T 持仓管理、手动登记、模拟弹窗测试与弹窗关闭 IPC */
 export function registerFusionIpcHandlers(ctx: MainIpcContext): void {
   const { ipcMain, runtime } = ctx;
+
+  ipcMain.handle(IPC_CHANNELS.FUSION_COMPARE, (_event, scope: unknown, choices: ComparisonChoice[]) => {
+    const controller = runtime.interactiveReplayController;
+    if (!controller) return null;
+    if (scope === 'replay') return controller.compareStrategies(choices);
+    const status = runtime.scheduler?.getLatestState()?.status;
+    if (scope !== 'live' || !status?.tradeDate || status.replay || runtime.replayEngine) return null;
+    const now = Date.now();
+    const until = status.mode === 'LIVE' ? Math.min(now, status.lastUpdatedAt ?? now) : now;
+    return controller.compareStrategies(choices, { date: status.tradeDate, until });
+  });
 
   // 观察只读本地分钟线。各选择独享隔夜状态，渲染进程不能指定日期或推进时钟。
   const observers = new Map<ObservationStrategy, StrategyReplay>();

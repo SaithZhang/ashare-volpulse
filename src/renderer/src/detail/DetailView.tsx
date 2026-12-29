@@ -1,5 +1,6 @@
 import { IntradayPanel } from './IntradayPanel';
 import { ObservationBar, useObservation } from './ObservationBar';
+import { StrategyComparePanel } from './StrategyComparePanel';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ALL_INDEX_SYMBOLS,
@@ -70,7 +71,9 @@ export function DetailView() {
     useState<SettingsSubPage>(DEFAULT_SETTINGS_SUBPAGE);
   const [selectedSymbol, setSelectedSymbol] = useState<string>(MARKET_TOTAL_SYMBOL);
   const showObservation = activeTab === 'chart' || activeTab === 'strategy';
-  const observation = useObservation(market, showObservation && shell?.detailVisible === true);
+  const [comparing, setComparing] = useState(false);
+  const compare = comparing && !!market && !market.status.replay && showObservation;
+  const observation = useObservation(market, showObservation && !compare && shell?.detailVisible === true);
   const silent = observation.choice !== 'recorded' && !market?.status.replay;
   const [replayLaunchRequest, setReplayLaunchRequest] = useState<ReplayLaunchRequest | null>(null);
   const [pendingCleanupPromptSeq, setPendingCleanupPromptSeq] = useState<number>(0);
@@ -310,6 +313,7 @@ export function DetailView() {
   }, [market, selectedSymbol]);
 
   const handleJumpToChart = (symbol: string) => {
+    setComparing(false);
     setSelectedSymbol(symbol);
     setActiveTab('chart');
   };
@@ -544,11 +548,19 @@ export function DetailView() {
 
         <main className={`detail-body ${activeTab === 'settings' ? 'detail-body-settings' : ''}`}>
           {showObservation && market && !market.status.replay && (
-            <ObservationBar market={market} symbol={activeTab === 'chart' ? selectedSymbol : undefined}
-              observation={observation} onSymbol={setSelectedSymbol} />
+            <div className="observation-bar">
+              <button type="button" className={'btn btn-sm' + (compare ? ' btn-accent' : '')}
+                aria-pressed={compare} onClick={() => setComparing(!compare)}>
+                {compare ? '‹ 返回单策略' : '多策略对照'}
+              </button>
+              {!compare && <ObservationBar market={market} symbol={activeTab === 'chart' ? selectedSymbol : undefined}
+                observation={observation} onSymbol={setSelectedSymbol} />}
+            </div>
           )}
-          {activeTab === 'strategy' && <IntradayPanel market={observation.view} silent={silent} onJump={handleJumpToChart} />}
-          {activeTab === 'chart' && (
+          {compare && <StrategyComparePanel key={selectedSymbol} market={market} symbol={selectedSymbol}
+            visible={shell?.detailVisible === true}/>}
+          {activeTab === 'strategy' && !compare && <IntradayPanel market={observation.view} silent={silent} onJump={handleJumpToChart} />}
+          {activeTab === 'chart' && !compare && (
             <>
               <UpdateBanner
                 updateState={updateState}

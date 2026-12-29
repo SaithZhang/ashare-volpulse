@@ -73,6 +73,34 @@ describe('isolated strategy replay', () => {
     expect(db.getFusionPositions()).toEqual([]);
   });
 
+  it('多策略对照独立于单策略时钟、主提醒和已读状态，回退不泄露未来', async () => {
+    seed(db, 1, t => t < 29 ? 1 : t < 45 ? 0.995 : 1.005);
+    db.insertAlertEvent(recordedSignal());
+    const original = db.getAlertEvents();
+    const loaded = await controller.loadDate(dates[1]);
+    const snapshot = await controller.seek(30);
+    const before = await controller.compareStrategies(['A', 'D']);
+    expect(before?.native.A?.signals).toEqual([]);
+    const live = await controller.compareStrategies(['A', 'D', 'stock', 'stock-trail'], {
+      date: dates[1], until: Date.parse(dates[1] + 'T10:00:05+08:00'),
+    });
+    expect(live?.native.A?.signals.map(s => s.fusionMeta.action)).toEqual(['SELL']);
+    expect(live?.native.stock?.signals).toEqual([]);
+    expect(controller.getState().stepIndex).toBe(snapshot.stepIndex);
+    expect((await controller.compareStrategies(['D', 'A']))?.native.A).toEqual(before?.native.A);
+    await controller.seek(31);
+    expect((await controller.compareStrategies(['A']))?.native.A).toEqual(live?.native.A);
+    await controller.seek(0);
+    expect((await controller.compareStrategies(['D', 'A']))?.native.A?.signals).toEqual([]);
+    const end = await controller.seek(240);
+    expect(end.strategyChoice).toBe(loaded.strategyChoice);
+    expect(end.strategyReplay).toEqual(loaded.strategyReplay);
+    expect(end.recordedFusionSignals).toEqual(loaded.recordedFusionSignals);
+    expect(end.newlyTriggeredAlerts).toEqual([]);
+    expect(db.getAlertEvents()).toEqual(original);
+    expect(db.getFusionPositions()).toEqual([]);
+  });
+
   it('switches replay rules before overnight carry, keeping the playhead and live overrides intact', async () => {
     db.upsertWatchlistItem({ ...db.getWatchlist()[0], customThresholdsJson: '{"etfStrategy":"A"}' });
     seed(db, 1, (t) => t < 29 ? 1 : 0.995);

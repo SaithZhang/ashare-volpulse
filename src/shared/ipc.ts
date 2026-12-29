@@ -27,6 +27,8 @@ import type {
   MarketDashboardState,
   MonitorConfig,
   ObservationStrategy,
+  ComparisonChoice,
+  StrategyComparison,
   OpenDetailOptions,
   ProviderHealthStatus,
   ReplayApplyParamsResult,
@@ -72,6 +74,7 @@ export const IPC_CHANNELS = {
   ALERT_SIMULATE: 'alert:simulate',
   FUSION_GET_POSITIONS: 'fusion:get-positions',
   FUSION_OBSERVE: 'fusion:observe',
+  FUSION_COMPARE: 'fusion:compare',
   FUSION_CLEAR_POSITION: 'fusion:clear-position',
   FUSION_RECORD_MANUAL_ENTRY: 'fusion:record-manual-entry',
   FUSION_SIMULATE_ALERT: 'fusion:simulate-alert',
@@ -199,6 +202,7 @@ export interface PreloadApi {
   simulateAlert(direction: AlertDirection, symbol?: string): Promise<AlertDispatchPayload>;
   getFusionPositions(): Promise<FusionPositionRow[]>;
   observeFusion(choice: ObservationStrategy): Promise<(ReplayStrategyState & { tradeDate: string; step: number }) | null>;
+  compareStrategies(scope: 'live' | 'replay', choices: ComparisonChoice[]): Promise<StrategyComparison | null>;
   clearFusionPosition(symbol: string): Promise<FusionPositionRow[]>;
   recordManualFusionEntry(
     symbol: string,

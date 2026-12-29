@@ -98,6 +98,7 @@ const api: PreloadApi = {
 
   getFusionPositions: () => ipcRenderer.invoke(IPC_CHANNELS.FUSION_GET_POSITIONS),
   observeFusion: (choice) => ipcRenderer.invoke(IPC_CHANNELS.FUSION_OBSERVE, choice),
+  compareStrategies: (scope, choices) => ipcRenderer.invoke(IPC_CHANNELS.FUSION_COMPARE, scope, choices),
   clearFusionPosition: (symbol: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.FUSION_CLEAR_POSITION, symbol),
   recordManualFusionEntry: (symbol: string, price: number, side?: FusionTradeSide) =>
