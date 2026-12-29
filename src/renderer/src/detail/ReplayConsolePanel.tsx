@@ -217,7 +217,7 @@ export function replayStrategyTarget(state: ReplaySessionState, symbol: string):
         ...(plugin.scope.includes('indices') ? market.indices.map((s) => s.symbol) : []),
         ...(plugin.scope.includes('watchlist') ? market.watchlist.map((s) => s.symbol) : []),
       ]
-    : market.watchlist.map((s) => s.symbol).filter(choice === 'stock' ? isAShareStockSymbol : isExchangeFundSymbol);
+    : market.watchlist.map((s) => s.symbol).filter(choice === 'stock' || choice === 'stock-trail' ? isAShareStockSymbol : isExchangeFundSymbol);
   return candidates.includes(symbol) ? symbol : candidates[0] ?? null;
 }
 
@@ -932,6 +932,7 @@ export function ReplayConsoleContent({
                 <option value="current">按自选设置</option>
                 <optgroup label="内置做 T">
                   <option value="stock">个股 · Fusion 正 T</option>
+                  <option value="stock-trail">个股 · 原版 + 高点回落</option>
                   <option value="A">ETF · A 经典</option>
                   <option value="D">ETF · D 12.28</option>
                 </optgroup>

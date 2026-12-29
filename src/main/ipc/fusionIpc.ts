@@ -16,13 +16,33 @@ import type {
   FusionAlertMeta,
   FusionPositionRow,
   FusionTradeSide,
+  ObservationStrategy,
 } from '../../shared/types';
+import { StrategyReplay } from '../replay/strategyReplay';
 import { parseEtfSelection } from '../storage/watchlistService';
 import type { MainIpcContext } from './types';
 
 /** 注册 Fusion 做 T 持仓管理、手动登记、模拟弹窗测试与弹窗关闭 IPC */
 export function registerFusionIpcHandlers(ctx: MainIpcContext): void {
   const { ipcMain, runtime } = ctx;
+
+  // 观察只读本地分钟线。各选择独享隔夜状态，渲染进程不能指定日期或推进时钟。
+  const observers = new Map<ObservationStrategy, StrategyReplay>();
+  ipcMain.handle(IPC_CHANNELS.FUSION_OBSERVE, (_event, choice: ObservationStrategy) => {
+    if (choice !== 'stock' && choice !== 'stock-trail' && choice !== 'A' && choice !== 'D') {
+      throw new Error('静默策略不可用');
+    }
+    const status = runtime.scheduler?.getLatestState()?.status;
+    if (!status?.tradeDate || status.replay || runtime.replayEngine || !runtime.database) return null;
+    let observer = observers.get(choice);
+    if (!observer) {
+      observer = new StrategyReplay(runtime.database);
+      observers.set(choice, observer);
+    }
+    const now = Date.now();
+    const cutoff = status.mode === 'LIVE' ? Math.min(now, status.lastUpdatedAt ?? now) : now;
+    return observer.observe(status.tradeDate, runtime.monitorSettingsStore?.load().fusionStrategy, choice, cutoff);
+  });
 
   ipcMain.handle(IPC_CHANNELS.FUSION_GET_POSITIONS, (): FusionPositionRow[] => {
     if (!runtime.database) return [];

@@ -1,12 +1,24 @@
 /** D 互斥版退出，改编自 harryzhu123 Fusion 12.28 (3dac1c8)。
  * 使用本地闭合分钟和累计份额，直接返回信号，开板顺延及实时止损由主引擎统一处理。
  */
-import type { FusionExitReason, FusionRetest } from '../shared/types';
+import type { FusionExitReason, FusionRetest, FusionTracking } from '../shared/types';
 import type {
   FusionBarPoint, FusionMinuteInput, FusionMinuteResult, FusionRulePosition,
 } from './fusionRuleTypes';
 
 const EPS = 1e-10;
+
+/** #4249 的高点回落。只跟踪入场后的峰值，平高也重新等待 15 个交易分钟。 */
+export function trackPeakDrawdown(
+  state: FusionTracking, entry: number, price: number, clock: number
+): boolean {
+  if (price >= (state.peak ?? entry)) {
+    state.peak = price;
+    state.peakAt = clock;
+  }
+  const high = state.peak ?? entry;
+  return high >= entry * 1.005 - EPS && clock - (state.peakAt ?? 0) >= 15 && price <= high * 0.985 + EPS;
+}
 
 export function makeProbes(rev: boolean, reference: number, other: number | null): FusionRetest[] {
   const waits: (45 | 60)[] = rev ? [60] : [60, 45];
@@ -162,14 +174,8 @@ export function enhancedExit(
     state.retraces = 0;
     state.shrinkAt = first && price >= entry * 1.005 - EPS && shrankAtHigh(bars, t) ? t : undefined;
   }
-  if (price >= peak) {
-    state.peak = price;
-    state.peakAt = clock;
-  }
+  if (trackPeakDrawdown(state, entry, price, clock)) return 'TRAILING_DRAWDOWN';
   const high = state.peak ?? entry;
-  if (high >= entry * 1.005 - EPS && clock - (state.peakAt ?? 0) >= 15 && price <= high * 0.985 + EPS) {
-    return 'TRAILING_DRAWDOWN';
-  }
   // 缩量新高后，连续 3 根回落，最迟取 14:54 这根闭合分钟。
   if (first && state.shrinkAt !== undefined && t - state.shrinkAt <= 30 && t < 235) {
     state.retraces = price <= high * 0.999 + EPS ? (state.retraces ?? 0) + 1 : 0;

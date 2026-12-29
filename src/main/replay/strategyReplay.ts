@@ -6,7 +6,8 @@ import {
   type FusionSymbolEvaluationInput,
 } from '../../core/fusionStrategyEngine';
 import { aggregateMarketTotalSeries } from '../../core/marketAggregator';
-import { LAST_MINUTE_INDEX, minuteIndexToLabel, shanghaiToTimestampMs } from '../../core/tradingClock';
+import { getShanghaiParts, LAST_MINUTE_INDEX, minuteIndexToLabel, shanghaiToTimestampMs, timestampToMinuteIndex } from '../../core/tradingClock';
+import { trackPeakDrawdown } from '../../core/fusionEnhancedExit';
 import { computeChangePct, resolvePrevClose } from '../../core/volumePriceQuadrant';
 import { FUSION_REQUIRED_INDEX_SYMBOLS, MARKET_TOTAL_COMPONENTS, REPLAY_ALERT_PREFIX } from '../../shared/constants';
 import { toAggregatorBars } from '../../shared/seriesGuards';
@@ -14,6 +15,7 @@ import type {
   FusionPositionRow,
   FusionStrategyConfig,
   IntradayBarRow,
+  ObservationStrategy,
   ReplayFusionSignal,
   ReplayNativeStrategy,
   ReplayStrategyState,
@@ -47,34 +49,55 @@ function pendingEntries(day?: StrategyDay): ReplayFusionSignal[] {
 export class StrategyReplay {
   private readonly days = new Map<string, StrategyDay>();
   private cacheKey = '';
+  private observationKey = '';
   private current: StrategyDay | null = null;
 
   constructor(private readonly db: AppDatabase) {}
 
   invalidate(dates?: readonly string[]): void {
+    this.observationKey = '';
     const first = dates?.length ? [...dates].sort()[0] : null;
     for (const date of this.days.keys()) {
       if (!first || date >= first) this.days.delete(date);
     }
   }
 
-  load(date: string, settings?: FusionStrategyConfig, choice: ReplayNativeStrategy = 'current'): void {
+  /** 按需重建今天的闭合分钟。同一分钟发生补数时也重算，不把盘中半天缓存留给次日。 */
+  observe(date: string, settings: FusionStrategyConfig | undefined, choice: ObservationStrategy, now: number) {
+    const { dateStr, secondsOfDay } = getShanghaiParts(now);
+    const step = date < dateStr || (date === dateStr && secondsOfDay >= 15 * 3600) ? 240
+      : date > dateStr || secondsOfDay < 9.5 * 3600 ? 0
+      : (timestampToMinuteIndex(now) ?? 119) + 1;
+    this.load(date, settings, choice, step);
+    return { ...this.visible(step), tradeDate: date, step };
+  }
+
+  load(date: string, settings?: FusionStrategyConfig, choice: ReplayNativeStrategy = 'current', throughStep?: number): void {
     // 在建立历史模拟仓之前选择标的与规则，不能过滤已生成的信号或沿用另一策略的隔夜仓。
     const items = this.db.getWatchlist().filter((item) => {
       const id = resolveFusionSymbolStrategy(item.symbol);
       if (choice === 'current') return id !== null;
-      return id === (choice === 'stock' ? 'fusion_high_avg_ref' : 'etf_dual_t_mutex');
+      return id === (choice === 'stock' || choice === 'stock-trail' ? 'fusion_high_avg_ref' : 'etf_dual_t_mutex');
     });
     const config = new FusionStrategyEngine({ ...settings, enabled: true }).getConfig();
-    const key = JSON.stringify([choice, config, items.map((item) => [item.symbol, item.name, parseEtfSelection(item).etfStrategy])]);
+    const key = JSON.stringify([choice, config, throughStep === undefined ? null : date,
+      items.map((item) => [item.symbol, item.name, parseEtfSelection(item).etfStrategy])]);
     if (this.cacheKey !== key) this.invalidate();
     this.cacheKey = key;
+    const observationKey = throughStep === undefined ? '' : throughStep + '/' + this.db.intradayRevision;
+    if (observationKey && observationKey === this.observationKey) return;
     const dates = this.db.getRecordedBarDates().filter((d) => d <= date).sort();
+    if (throughStep !== undefined && !dates.includes(date)) dates.push(date);
     const open = new Set(this.db.getTradingDays(true).map((d) => d.date));
     // 每日只运行一次，上一日尚未平仓时继承引擎状态与原开仓点，包含隔夜和封板顺延。
     for (const day of dates) {
-      if (this.days.has(day)) continue;
       const prev = resolvePrevReplayTradeDate(day, dates, open);
+      if (day === date && throughStep !== undefined) {
+        this.current = this.runDay(day, prev, items, config, choice, throughStep);
+        this.observationKey = observationKey;
+        return;
+      }
+      if (this.days.has(day)) continue;
       this.days.set(day, this.runDay(day, prev, items, config, choice));
     }
     this.current = this.days.get(date) ?? null;
@@ -92,7 +115,7 @@ export class StrategyReplay {
 
   private runDay(
     tradeDate: string, prev: string | null, items: WatchlistItemRow[], config: FusionStrategyConfig,
-    choice: ReplayNativeStrategy
+    choice: ReplayNativeStrategy, throughStep = 240
   ): StrategyDay {
     const prior = prev ? this.days.get(prev) : undefined;
     const result: StrategyDay = {
@@ -103,14 +126,14 @@ export class StrategyReplay {
     };
     if (!items.length) {
       warn(choice === 'current' ? '当前自选中没有适用的股票或 ETF'
-        : choice === 'stock' ? '当前自选中没有适用的个股' : '当前自选中没有适用的 ETF');
+        : choice === 'stock' || choice === 'stock-trail' ? '当前自选中没有适用的个股' : '当前自选中没有适用的 ETF');
       return result;
     }
     if (!prev || !prior) {
       warn('缺少上一交易日行情，无法建立基线');
       return result;
     }
-    const engine = new FusionStrategyEngine(config);
+    const engine = new FusionStrategyEngine(config, choice === 'stock-trail' ? choice : undefined);
     engine.hydrate(tradeDate, prior.positions, []);
     const series = (symbol: string) => {
       const prevClose = resolvePrevClose({ prevSeries: this.db.getIntradayBars(symbol, prev) });
@@ -147,7 +170,7 @@ export class StrategyReplay {
       computeChangePct(index.byMinute.get(t)?.price, index.prevClose);
 
     // 用 t 的完整分钟收价近似下一分钟首个快照。最后一根收盘后不再虚构下一分钟成交。
-    for (let t = 0; t < LAST_MINUTE_INDEX; t++) {
+    for (let t = 0; t < Math.min(LAST_MINUTE_INDEX, throughStep - 1); t++) {
       const minuteIndex = t + 1;
       const step = minuteIndex + 1;
       const bar = market.get(t);
@@ -191,6 +214,15 @@ export class StrategyReplay {
       }
     }
     result.positions = engine.getPositions();
+    // 收盘后不发新信号，但最后一根的峰值要带到下一交易日。
+    if (choice === 'stock-trail' && throughStep === 240) {
+      for (const pos of result.positions) {
+        if (pos.status !== 'OPEN' || !pos.entryPrice) continue;
+        const price = stocks.find(s => s.symbol === pos.symbol)?.byMinute.get(LAST_MINUTE_INDEX)?.price;
+        if (price && price > 0) trackPeakDrawdown(pos.tracking ??= {}, pos.entryPrice, price,
+          pos.holdTradingDays * 240 + LAST_MINUTE_INDEX);
+      }
+    }
     return result;
   }
 }

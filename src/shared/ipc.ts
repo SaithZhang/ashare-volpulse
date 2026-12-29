@@ -26,6 +26,7 @@ import type {
   HudMode,
   MarketDashboardState,
   MonitorConfig,
+  ObservationStrategy,
   OpenDetailOptions,
   ProviderHealthStatus,
   ReplayApplyParamsResult,
@@ -33,6 +34,7 @@ import type {
   ReplayMonitorParams,
   ReplaySessionState,
   ReplayStrategyChoice,
+  ReplayStrategyState,
   SecretStatus,
   TickerSearchResult,
   UiZoomToastPayload,
@@ -69,6 +71,7 @@ export const IPC_CHANNELS = {
   ALERT_MARK_ALL_READ: 'alert:mark-all-read',
   ALERT_SIMULATE: 'alert:simulate',
   FUSION_GET_POSITIONS: 'fusion:get-positions',
+  FUSION_OBSERVE: 'fusion:observe',
   FUSION_CLEAR_POSITION: 'fusion:clear-position',
   FUSION_RECORD_MANUAL_ENTRY: 'fusion:record-manual-entry',
   FUSION_SIMULATE_ALERT: 'fusion:simulate-alert',
@@ -195,6 +198,7 @@ export interface PreloadApi {
   markAllAlertsRead(tradeDate?: string): Promise<number>;
   simulateAlert(direction: AlertDirection, symbol?: string): Promise<AlertDispatchPayload>;
   getFusionPositions(): Promise<FusionPositionRow[]>;
+  observeFusion(choice: ObservationStrategy): Promise<(ReplayStrategyState & { tradeDate: string; step: number }) | null>;
   clearFusionPosition(symbol: string): Promise<FusionPositionRow[]>;
   recordManualFusionEntry(
     symbol: string,

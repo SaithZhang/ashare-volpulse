@@ -33,8 +33,9 @@ function leg(signal: ReplayFusionSignal, date: string) {
   </span>;
 }
 
-export function IntradayPanel({ market, onJump }: {
+export function IntradayPanel({ market, onJump, silent }: {
   market: MarketDashboardState | null;
+  silent?: boolean;
   onJump: (symbol: string) => void;
 }) {
   const [sizes, setSizes] = useState(readSizes);
@@ -66,8 +67,8 @@ export function IntradayPanel({ market, onJump }: {
       {summary('合计', total, totalPct)}
       {summary('当日增量', daily, dailyPct)}
     </div>
-    <p>每笔按提醒价自动模拟，毛盈亏（元），未扣费和滑点。各项按有效笔的入场名义金额加权，当日增量中跨日笔按昨收计，非账户收益率。</p>
-    <p>改价保留原提示价，忽略或清除中止模拟，不计平仓。</p>
+    <p>{silent ? '按上一闭合分钟收价模拟，独立于实际提醒和手动操作。' : '每笔按提醒价自动模拟。'}毛盈亏（元），未扣费和滑点。各项按有效笔的入场名义金额加权，当日增量中跨日笔按昨收计，非账户收益率。</p>
+    {!silent && <p>改价保留原提示价，忽略或清除中止模拟，不计平仓。</p>}
     {error && <p className="badge-warn">{error}</p>}
     {book.gaps.length > 0 && <p className="badge-warn">记录不完整，汇总仅含可匹配笔数 · {book.gaps.join(' · ')}</p>}
     {floating === null && <p className="badge-warn">行情陈旧、停牌或缺价，浮动及合计暂不可用。</p>}
@@ -81,7 +82,7 @@ export function IntradayPanel({ market, onJump }: {
       const { symbol, fusionMeta: meta } = entry;
       const etf = isExchangeFundSymbol(symbol);
       const available = market.watchlist.some(w => w.symbol === symbol);
-      return <button key={entry.id} className="intraday-grid" disabled={!available}
+      return <button key={entry.tradeDate + ':' + entry.id} className="intraday-grid" disabled={!available}
         title={available ? '查看当日分时及提示' : '标的已移出自选，分时不可用'} onClick={() => onJump(symbol)}>
         <span><b>{entry.name}</b><small>{symbol.slice(0, 6)} · {quantity}{etf ? '份' : '股'}</small></span>
         <span>{meta.etfStrategy ?? (meta.strategyId === 'etf_dual_t_mutex' ? 'ETF双T' : meta.preset === 'same_freq' ? '同频' : '高均')} · {reverse ? '反T' : '正T'}

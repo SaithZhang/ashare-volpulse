@@ -4,6 +4,7 @@ import { InteractiveReplayController } from '../../src/main/replay';
 import { AppDatabase } from '../../src/main/storage/database';
 import { DEFAULT_MONITOR_CONFIG } from '../../src/main/storage/monitorSettingsStore';
 import { pairStrategyTrades, priceReplayTrade } from '../../src/shared/replayTrades';
+import { StrategyReplay } from '../../src/main/replay/strategyReplay';
 import { recordedSignal } from './recordedSignal';
 
 const symbol = '510300.SH';
@@ -42,6 +43,35 @@ describe('isolated strategy replay', () => {
     });
   });
   afterEach(() => { controller.dispose(); db.close(); });
+
+  it('静默只读已闭合分钟，午休不前进，同一分钟补数可刷新，重选不影响主账本', () => {
+    seed(db, 1, t => t < 29 ? 1 : t < 45 ? 0.995 : 1.005);
+    db.insertAlertEvent(recordedSignal());
+    const original = db.getAlertEvents();
+    const writes = vi.spyOn(db, 'recordFusionReview');
+    const observer = new StrategyReplay(db);
+    const view = (time: string) => observer.observe(dates[1], undefined, 'A', Date.parse(dates[1] + 'T' + time + '+08:00'));
+    expect(view('09:25:00')).toMatchObject({ step: 0, signals: [] });
+    expect(view('09:35:00').signals).toHaveLength(0);
+    expect(view('09:59:59').signals).toHaveLength(0);
+    const first = view('10:00:00');
+    expect(first.signals.map(x => x.fusionMeta.action)).toEqual(['SELL']);
+    const read = vi.spyOn(db, 'getIntradayBars');
+    expect(view('10:00:03')).toEqual(first);
+    expect(read).not.toHaveBeenCalled();
+    seed(db, 1, () => 1);
+    expect(view('10:00:05').signals).toHaveLength(0);
+    seed(db, 1, t => t < 29 ? 1 : t < 45 ? 0.995 : 1.005);
+    expect(view('10:00:08')).toEqual(first);
+    expect(view('11:30:00')).toEqual(view('12:59:59'));
+    expect(view('13:00:00').step).toBe(121);
+    expect(view('15:00:00').signals.map(x => x.fusionMeta.action)).toEqual(['SELL', 'BUY']);
+    expect(observer.observe(dates[1], undefined, 'stock-trail', Date.now()).signals).toHaveLength(0);
+    expect(view('10:00:08')).toEqual(first);
+    expect(db.getAlertEvents()).toEqual(original);
+    expect(writes).not.toHaveBeenCalled();
+    expect(db.getFusionPositions()).toEqual([]);
+  });
 
   it('switches replay rules before overnight carry, keeping the playhead and live overrides intact', async () => {
     db.upsertWatchlistItem({ ...db.getWatchlist()[0], customThresholdsJson: '{"etfStrategy":"A"}' });

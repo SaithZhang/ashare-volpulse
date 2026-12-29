@@ -87,7 +87,7 @@ export function extractReplayParams(config: MonitorConfig): ReplayMonitorParams 
 export { areReplayParamsEqual };
 
 function isNativeStrategy(choice: ReplayStrategyChoice): choice is ReplayNativeStrategy {
-  return choice === 'current' || choice === 'stock' || choice === 'A' || choice === 'D';
+  return choice === 'current' || choice === 'stock' || choice === 'stock-trail' || choice === 'A' || choice === 'D';
 }
 
 export function normalizeReplaySpeed(

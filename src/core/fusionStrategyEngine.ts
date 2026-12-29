@@ -18,6 +18,7 @@ import {
   advanceFusionMinute, checkFusionEntry, fusionEntryState, fusionLiveExtreme, fusionOvernightState,
 } from './fusionRules';
 import type { FusionBarPoint, FusionMarketContext } from './fusionRuleTypes';
+import { trackPeakDrawdown } from './fusionEnhancedExit';
 import { isAShareStockSymbol, isExchangeFundSymbol } from '../shared/constants';
 import type {
   AlertEventInput,
@@ -748,7 +749,11 @@ export class FusionStrategyEngine {
     { action: 'BUY' | 'SELL'; reason: string }
   >();
 
-  constructor(config?: Partial<FusionStrategyConfig>) {
+  constructor(
+    config?: Partial<FusionStrategyConfig>,
+    // 仅隔离的分钟观察实例可选，不能经由实盘参数或设置打开。
+    private readonly observation?: 'stock-trail',
+  ) {
     this.config = sanitizeFusionStrategyConfig(config, DEFAULT_FUSION_STRATEGY_CONFIG);
   }
 
@@ -1120,6 +1125,9 @@ export class FusionStrategyEngine {
               pos.entryPrice = livePrice;
               pos.holdTradingDays = 0;
               Object.assign(pos, fusionEntryState('FWD', symInput.todayBars, closedBar, closedVwap, livePrice));
+              if (!isEtf && this.observation === 'stock-trail') {
+                pos.tracking = { peak: livePrice, peakAt: tClosed };
+              }
               pos.pendingExitReason = null;
               pos.entriesTodayDate = tradeDate;
               pos.entriesTodayCount = nextEntryCount;
@@ -1268,6 +1276,11 @@ export class FusionStrategyEngine {
             });
             Object.assign(pos, minute.state);
             exitReason ??= minute.exitReason;
+            if (!isEtf && !rev && this.observation === 'stock-trail' && !exitReason &&
+              trackPeakDrawdown(pos.tracking ??= {}, entryP, closedBar.price,
+                pos.holdTradingDays * 240 + closedBar.minuteIndex)) {
+              exitReason = 'TRAILING_DRAWDOWN';
+            }
             pos.lastEvalDate = tradeDate;
             pos.lastEvalMinuteIndex = closedBar.minuteIndex;
             pos.updatedAt = input.timestampMs;

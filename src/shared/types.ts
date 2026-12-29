@@ -890,7 +890,8 @@ export type ReplayMonitorParams = Pick<
 export type ReplayTriggerReason = 'init' | 'load' | 'play' | 'seek' | 'step' | 'recompute';
 
 /** 仅在回放会话中生效。current 沿用自选分配及插件回放勾选，单选时只运行相应规则。 */
-export type ReplayNativeStrategy = 'current' | 'stock' | EtfStrategy;
+export type ObservationStrategy = 'stock' | 'stock-trail' | EtfStrategy;
+export type ReplayNativeStrategy = 'current' | ObservationStrategy;
 export type ReplayStrategyChoice = ReplayNativeStrategy | 'recorded' | `plugin:${string}`;
 
 /** 做 T 标记。策略重演与盘中提醒分开传输，均不参与回放告警派发。 */

@@ -470,6 +470,10 @@ export class AppDatabase {
   // 2. intraday_bars
   // ---------------------------------------------------------------------------
 
+  // 观察视图按落库版本复用计算，盘中同一分钟的迟到和回补也需要刷新。
+  private barRevision = 0;
+  get intradayRevision(): number { return this.barRevision; }
+
   upsertIntradayBars(bars: readonly IntradayBarRow[]): void {
     if (bars.length === 0) return;
     const stmt = this.db.prepare(`
@@ -501,6 +505,7 @@ export class AppDatabase {
         );
       }
     });
+    this.barRevision++;
   }
 
   getIntradayBars(symbol: string, tradeDate: string): IntradayBarRow[] {
@@ -1487,6 +1492,7 @@ export class AppDatabase {
       };
     });
 
+    if (deleted.intradayBars) this.barRevision++;
     return {
       pruned: true,
       keepDays,

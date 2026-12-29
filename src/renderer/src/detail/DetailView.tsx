@@ -1,4 +1,5 @@
 import { IntradayPanel } from './IntradayPanel';
+import { ObservationBar, useObservation } from './ObservationBar';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ALL_INDEX_SYMBOLS,
@@ -68,6 +69,9 @@ export function DetailView() {
   const [activeSettingsSubPage, setActiveSettingsSubPage] =
     useState<SettingsSubPage>(DEFAULT_SETTINGS_SUBPAGE);
   const [selectedSymbol, setSelectedSymbol] = useState<string>(MARKET_TOTAL_SYMBOL);
+  const showObservation = activeTab === 'chart' || activeTab === 'strategy';
+  const observation = useObservation(market, showObservation && shell?.detailVisible === true);
+  const silent = observation.choice !== 'recorded' && !market?.status.replay;
   const [replayLaunchRequest, setReplayLaunchRequest] = useState<ReplayLaunchRequest | null>(null);
   const [pendingCleanupPromptSeq, setPendingCleanupPromptSeq] = useState<number>(0);
   const [bossKeyInput, setBossKeyInput] = useState<string>('Alt+Shift+A');
@@ -539,7 +543,11 @@ export function DetailView() {
         </header>
 
         <main className={`detail-body ${activeTab === 'settings' ? 'detail-body-settings' : ''}`}>
-          {activeTab === 'strategy' && <IntradayPanel market={market} onJump={handleJumpToChart} />}
+          {showObservation && market && !market.status.replay && (
+            <ObservationBar market={market} symbol={activeTab === 'chart' ? selectedSymbol : undefined}
+              observation={observation} onSymbol={setSelectedSymbol} />
+          )}
+          {activeTab === 'strategy' && <IntradayPanel market={observation.view} silent={silent} onJump={handleJumpToChart} />}
           {activeTab === 'chart' && (
             <>
               <UpdateBanner
@@ -581,6 +589,11 @@ export function DetailView() {
                     onClick={() => setSelectedSymbol(stock.symbol)}
                   >
                     {stock.name}
+                    {(['BUY', 'SELL'] as const).map(action =>
+                      observation.view?.intradayBook?.signals.some(s => s.symbol === stock.symbol &&
+                        !s.fusionMeta.limitBlocked && s.fusionMeta.action === action) &&
+                        <b key={action} className={action === 'BUY' ? 'tone-up' : 'tone-down'}> {action[0]}</b>
+                    )}
                   </button>
                 ))}
               </div>
@@ -733,10 +746,10 @@ export function DetailView() {
               {/* ECharts 上下联动双图 */}
               <section className="panel-card chart-panel-card">
                 <EnergyDualChart
-                  market={market}
+                  market={observation.view}
                   symbol={selectedSymbol}
-                  alerts={alerts}
-                  pluginOverlay={pluginOverlays?.bySymbol?.[selectedSymbol] ?? null}
+                  alerts={silent ? alerts.filter(a => a.eventType !== 'PLUGIN_SIGNAL') : alerts}
+                  pluginOverlay={silent ? null : pluginOverlays?.bySymbol?.[selectedSymbol] ?? null}
                   slopeWindow={metrics?.slopeWindow ?? monitorConfig?.slopeWindow ?? 5}
                   expandThresholdPct={monitorConfig?.expandThresholdPct}
                   shrinkThresholdPct={monitorConfig?.shrinkThresholdPct}
@@ -807,7 +820,7 @@ export function DetailView() {
               onMarkRead={handleMarkAlertRead}
               onMarkAllRead={handleMarkAllAlertsRead}
               onSimulate={handleSimulate}
-              onJumpToChart={handleJumpToChart}
+              onJumpToChart={symbol => { observation.select('recorded'); handleJumpToChart(symbol); }}
             />
           )}
 

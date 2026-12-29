@@ -1362,3 +1362,34 @@ describe('ETF 按标的切换 A / D', () => {
     expect(tick(58, 1.019)[0].fusionMeta?.exitReason).toBe('RETEST_45');
   });
 });
+
+describe('个股静默观察 · 仅加入高点回落', () => {
+  function simulate(last: number, observe: boolean) {
+    const engine = new FusionStrategyEngine({ enabled: true }, observe ? 'stock-trail' : undefined);
+    const events = [];
+    for (let t = 29; t <= 50; t++) {
+      const bars = buildEntrySignalBars(t);
+      // 入场之前的高点不参与回撤。30 分钟创新高，35 分钟平高应重置计时。
+      bars[12] = { ...bars[12], price: 1.08 };
+      for (let j = 30; j <= t; j++) bars[j] = { ...bars[j], price: j === 30 || j === 35 ? 1.04 : j === 50 ? last : 1.02 };
+      const bar = bars[t];
+      const result = engine.evaluate({
+        mode: 'LIVE', phase: 'MORNING_SESSION', tradeDate: '2026-12-25',
+        timestampMs: BASE_TS + (t - 29) * 60000, globalStale: false, marketContext: OK_MARKET_CTX,
+        symbols: [{ symbol: '603986.SH', name: '测试股', enabled: true, snapshotValid: true,
+          price: bar.price, prevClose: 1, minuteIndex: t + 1, cumVolume: bar.cumVolume,
+          cumTurnover: bar.cumTurnover, todayBars: bars }],
+      });
+      events.push(...result.triggeredEvents.map(e => [t, e.eventType, e.fusionMeta?.exitReason]));
+    }
+    return events;
+  }
+
+  it('买点不变，平高满 15 分钟且回撤达到阈值才退出，默认实例不触发', () => {
+    const buy = [29, 'FUSION_BUY', null];
+    expect(simulate(1.02, false)).toEqual([buy]);
+    expect(simulate(1.025, true)).toEqual([buy]);
+    expect(simulate(1.02, true)).toEqual([buy, [50, 'FUSION_SELL', 'TRAILING_DRAWDOWN']]);
+    expect(simulate(0.97, true)).toEqual([buy, [50, 'FUSION_SELL', 'STOP_LOSS']]);
+  });
+});

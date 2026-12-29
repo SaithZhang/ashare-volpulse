@@ -858,6 +858,26 @@ body,
   overflow: hidden;
 }
 
+.observation-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.observation-bar .text-input {
+  width: auto;
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+.observation-tag {
+  color: var(--color-flat);
+}
+
 .symbol-pills {
   display: flex;
   flex-wrap: wrap;
