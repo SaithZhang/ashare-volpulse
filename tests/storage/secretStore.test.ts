@@ -268,6 +268,28 @@ describe('SecretStore', () => {
     expect(macStore.getStatus().source).toBe('credentialsFile');
   });
 
+  it('未接入系统钥匙串时只读外部配置，禁止覆盖或删除已有密文', async () => {
+    const dir = createTempDir();
+    const encryptedFilePath = path.join(dir, 'hithink-key.enc');
+    const credentialsEnvPath = path.join(dir, 'credentials.env');
+    fs.writeFileSync(encryptedFilePath, 'existing-ciphertext');
+    fs.writeFileSync(credentialsEnvPath, 'HITHINK_FINANCE_API_KEY=file-test');
+    const env: NodeJS.ProcessEnv = { HITHINK_FINANCE_API_KEY: 'env-test' };
+    const store = new SecretStore({ encryptedFilePath, credentialsEnvPath, env, platform: 'darwin' });
+
+    await store.initialize();
+    expect(await store.getStatusAsync()).toEqual({
+      configured: true,
+      source: 'env',
+      encryptionAvailable: false,
+    });
+    delete env.HITHINK_FINANCE_API_KEY;
+    expect(store.getStatus().source).toBe('credentialsFile');
+    await expect(store.setStoredApiKeyAsync('test-input')).rejects.toThrow();
+    expect(() => store.clearStoredApiKey()).toThrow();
+    expect(fs.readFileSync(encryptedFilePath, 'utf8')).toBe('existing-ciphertext');
+  });
+
   it('uses Electron 45+ async safeStorage APIs exclusively without invoking deprecated sync methods', async () => {
     const dir = createTempDir();
     const encPath = path.join(dir, 'hithink-key.enc');

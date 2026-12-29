@@ -186,6 +186,10 @@ npm run package:win
 npm run package:mac
 ```
 
+macOS 上未打包运行时，Chromium 使用测试钥匙串，Cookie 和缓存单独存放在 `userData/dev-session/`。同花顺密钥只从 `HITHINK_FINANCE_API_KEY` 或 `credentials.env` 读取，应用内的加密保存和清除功能停用。安装版仍使用系统钥匙串。
+
+开发版默认沿用原行情库和单实例锁。安装版正在运行时，可以用 `npm run dev -- -- --user-data-dir="$TMPDIR/ashare-volpulse-dev"` 启动独立测试实例，使用单独的行情库和设置。
+
 > **新环境排障：`Error: Electron uninstall`**
 >
 > 该报错表示 `node_modules/electron/path.txt` 或 `node_modules/electron/dist/` 缺失（通常因为本机 npm 开启了 `ignore-scripts=true`，或首次 `npm install` 直连 GitHub 下载 Electron 二进制超时/中断）。
