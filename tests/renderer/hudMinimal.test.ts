@@ -596,7 +596,23 @@ describe('HUD minimal mode', () => {
     expect(fbAlertStd).toContain('沪深两市 · 急缩 · 基线回退：上一交易日 (-3.80%/分 · 0.52x)');
   });
 
-  it.each(['standard', 'minimal'] as const)('%s 保留盘中策略入口，反T买回后锁定带符号结果', mode => {
+  it.each(['standard', 'minimal'] as const)('%s 正T顺延保持提醒，清除后恢复原行情', mode => {
+    const open = recordedSignal({ triggerPrice: 3 });
+    const blocked = { ...recordedSignal({ action: 'SELL', entryPrice: 3, limitBlocked: true }),
+      id: 2, createdAt: open.createdAt + 1000 };
+    const market = makeMarketState({ watchlist: [makeStock(open.symbol, open.name, 3.03, 1)] });
+    const render = () => renderHud({ market, shell: makeShellState(mode) });
+    market.intradayBook = buildIntradayBook(open.tradeDate, open.createdAt, [open]);
+    expect(render()).toContain('正T持 +1.00%');
+    market.intradayBook = buildIntradayBook(open.tradeDate, blocked.createdAt, [open, blocked]);
+    expect(render()).toContain('正T顺延');
+    const clear = { kind: 'CLEAR' as const, symbol: open.symbol, createdAt: blocked.createdAt + 1 };
+    market.intradayBook = buildIntradayBook(open.tradeDate, clear.createdAt, [open, blocked, clear]);
+    expect(render()).not.toContain('hud-simulation');
+    expect(render()).toContain('hud-quote-turn">5.2 亿</span>');
+  });
+
+  it.each(['standard', 'minimal'] as const)('%s 保留盘中策略入口，反T买回后立即恢复成交额和量能', mode => {
     const open = recordedSignal({ action: 'SELL', tradeSide: 'REV', triggerPrice: 3 });
     const close = { ...recordedSignal({ tradeSide: 'REV', triggerPrice: 2.97, entryPrice: 3 }),
       id: 2, createdAt: open.createdAt + 1000 };
@@ -605,7 +621,9 @@ describe('HUD minimal mode', () => {
     market.intradayBook = buildIntradayBook(open.tradeDate, open.createdAt, [open, close]);
     expect(render()).toContain('反T持 -1.00%');
     market.intradayBook = buildIntradayBook(open.tradeDate, close.createdAt, [open, close]);
-    expect(render()).toContain('反T已平 +1.00%');
+    expect(render()).not.toContain('hud-simulation');
+    expect(render()).toContain('hud-quote-turn">5.2 亿</span>');
+    expect(render()).toContain(mode === 'minimal' ? '>放量</span>' : '>放量上涨</span>');
     expect(render()).toContain('>盘中策略</button>');
   });
 });

@@ -204,16 +204,67 @@ export function HudContent({
       watchlistItems, undefined, status).rows : [];
   const strategyButton = <button type="button" className="icon-btn strategy-tab"
     onClick={() => onOpenDetail({ tab: 'strategy' })}>盘中策略</button>;
-  const result = (item: SymbolEnergySnapshot, badge: string) => {
-    const { symbol } = item;
-    const trade = simulated.find(t => t.entry.symbol === symbol && !t.canceled);
-    if (!trade) return null;
-    const { reverse, pct, exit, blocked } = trade;
-    return <span className={`hud-simulation ${getSignedToneClass(pct)}`} title={`模拟 · 提示价整笔毛收益率 · ${formatTurnover(resolveSymbolTurnover(item))} · ${badge}`}>
-      {reverse ? '反T' : '正T'}{exit ? '已平' : blocked ? '顺延' : '持'} {pct === null ? '缺价' : formatSignedPct(pct, 2)}
-    </span>;
-  };
   const minimalStocks = selectMinimalWatchlist(watchlistItems);
+  const openTrades = new Map(simulated.filter(t => !t.canceled && !t.exit).map(t => [t.entry.symbol, t]));
+  const tracking = (symbol: string) => {
+    const state = market?.fusion?.symbolStates[symbol];
+    return !status?.replay && state?.enabled && state.inPosition ? state : null;
+  };
+  const hasOpen = (isMinimal ? minimalStocks : watchlistExpanded ? watchlistItems : [])
+    .some(({ symbol }) => openTrades.has(symbol) || tracking(symbol));
+  const [showTrade, setShowTrade] = useState(true);
+  // 所有持仓行共用一只时钟，报价刷新不重置轮换，平仓不等待下一次切换。
+  useEffect(() => {
+    if (!hasOpen) {
+      setShowTrade(true);
+      return;
+    }
+    const timer = window.setInterval(() => setShowTrade(prev => !prev), 3000);
+    return () => window.clearInterval(timer);
+  }, [hasOpen]);
+
+  const quoteEnd = (item: SymbolEnergySnapshot) => {
+    const trade = openTrades.get(item.symbol);
+    const state = tracking(item.symbol);
+    const turnover = resolveSymbolTurnover(item);
+    const amount = turnover !== null ? formatTurnover(turnover) : '降级';
+    const badge = resolveSymbolStatusBadge(item, { stale: Boolean(status?.stale) });
+    const blocked = trade?.blocked || state?.pendingExitReason;
+    if ((trade || state) && (showTrade || blocked)) {
+      const reverse = trade ? trade.reverse : state?.positionSide === 'REV';
+      const pct = trade ? trade.pct : status?.stale ? null : state?.unrealizedPct ?? null;
+      const basis = trade ? '模拟 · 提示价整笔毛收益率' : '跟踪 · 开仓价收益率';
+      const strategy = state?.etfStrategy && state.etfStrategy !== state.nextEtfStrategy
+        ? state.etfStrategy + '→' + state.nextEtfStrategy : state?.etfStrategy;
+      const hint = state ? ` · ${strategy ?? ''} 入场 ${state.entryPrice ?? '—'} · ${reverse ? '防卖飞' : '止损'} ${state.stopLossPrice ?? '—'}` : '';
+      return (
+        <span className={`hud-simulation ${getSignedToneClass(pct)}`}
+          title={`${basis} · ${amount} · ${badge.label}${hint}`}>
+          {reverse ? '反T' : '正T'}{blocked ? '顺延' : '持'} {pct === null ? '缺价' : formatSignedPct(pct, 2)}
+        </span>
+      );
+    }
+    if (isMinimal && !trade && !state) {
+      const volume = formatVolumeState(item.metrics?.volumeState);
+      const missing = item.degraded && turnover === null;
+      return (
+        <>
+          <span className="hud-quote-turn">{amount}</span>
+          <span className={`badge badge-compact badge-${missing ? 'warn' : volume.tone}`}>
+            {missing ? '降级' : volume.label}
+          </span>
+        </>
+      );
+    }
+    return (
+      <>
+        <span className="hud-quote-turn">{amount}</span>
+        <span className={`badge badge-compact ${badge.badgeClass}`} title={badge.title}>
+          {badge.label}
+        </span>
+      </>
+    );
+  };
 
   if (isMinimal) {
     return (
@@ -342,8 +393,6 @@ export function HudContent({
               minimalStocks.map((item) => {
                 const price = resolveSymbolPrice(item);
                 const pct = resolveSymbolChangePct(item);
-                const turnover = resolveSymbolTurnover(item);
-                const badge = formatVolumeState(item.metrics?.volumeState);
                 const toneClass = getSignedToneClass(pct);
                 return (
                   <div
@@ -357,18 +406,7 @@ export function HudContent({
                     </div>
                     <span className="hud-quote-price">{formatPrice(price, item.symbol)}</span>
                     <span className={`hud-quote-pct ${toneClass}`}>{formatSignedPct(pct, 2)}</span>
-                    {result(item, badge.label) ?? (
-                      <>
-                        <span className="hud-quote-turn">
-                          {turnover !== null ? formatTurnover(turnover) : '降级'}
-                        </span>
-                        <span
-                          className={`badge badge-compact badge-${item.degraded && turnover === null ? 'warn' : badge.tone}`}
-                        >
-                          {item.degraded && turnover === null ? '降级' : badge.label}
-                        </span>
-                      </>
-                    )}
+                    {quoteEnd(item)}
                   </div>
                 );
               })
@@ -656,11 +694,7 @@ export function HudContent({
                 watchlistItems.map((item) => {
                   const price = resolveSymbolPrice(item);
                   const pct = resolveSymbolChangePct(item);
-                  const turnover = resolveSymbolTurnover(item);
                   const fState = market?.fusion?.symbolStates[item.symbol.toUpperCase()];
-                  const statusBadge = resolveSymbolStatusBadge(item, {
-                    stale: Boolean(status?.stale),
-                  });
                   const toneClass = getSignedToneClass(pct);
                   return (
                     <div
@@ -678,61 +712,7 @@ export function HudContent({
                       </div>
                       <span className="hud-quote-price">{formatPrice(price, item.symbol)}</span>
                       <span className={`hud-quote-pct ${toneClass}`}>{formatSignedPct(pct, 2)}</span>
-                      {result(item, statusBadge.label) ?? (
-                        <>
-                          <span className="hud-quote-turn">
-                            {turnover !== null ? formatTurnover(turnover) : '降级'}
-                          </span>
-                          {(() => {
-                            if (!fState || !fState.enabled) return null;
-                            const strategy = fState.etfStrategy && fState.etfStrategy !== fState.nextEtfStrategy
-                              ? fState.etfStrategy + '→' + fState.nextEtfStrategy : fState.etfStrategy;
-                            if (fState.inPosition) {
-                              const isRev = fState.positionSide === 'REV';
-                              const pnlText =
-                                fState.unrealizedPct !== null
-                                  ? formatSignedPct(fState.unrealizedPct, 1)
-                                  : '';
-                              return (
-                                <span
-                                  className="badge badge-compact fusion-badge-hold"
-                                  title={`${isRev ? 'ETF反T空底仓' : '正T持仓'} D${fState.holdTradingDays} · 入场 ${fState.entryPrice ?? '—'} · ${isRev ? '防卖飞' : '止损'} ${fState.stopLossPrice ?? '—'}`}
-                                >
-                                  {strategy} {isRev ? '反T' : '正T'}{pnlText || '持仓'}
-                                </span>
-                              );
-                            }
-                            if (fState.pendingExitReason) {
-                              const isRevBlock = fState.pendingExitReason.startsWith('REV_');
-                              return (
-                                <span
-                                  className="badge badge-compact badge-warn"
-                                  title={isRevBlock ? '涨停封板，开板顺延买回' : '跌停封板，开板顺延卖出'}
-                                >
-                                  T顺延
-                                </span>
-                              );
-                            }
-                            if (fState.strategyId === 'etf_dual_t_mutex' && fState.availShares === 0) {
-                              return (
-                                <span
-                                  className="badge badge-compact badge-muted"
-                                  title="今日已完成 T 平仓，份额按 A 股 T+1 冻结"
-                                >
-                                  {strategy} T冻
-                                </span>
-                              );
-                            }
-                            return null;
-                          })()}
-                          <span
-                            className={`badge badge-compact ${statusBadge.badgeClass}`}
-                            title={statusBadge.title}
-                          >
-                            {statusBadge.label}
-                          </span>
-                        </>
-                      )}
+                      {quoteEnd(item)}
                     </div>
                   );
                 })

@@ -47,7 +47,10 @@ app.whenReady().then(async () => {
       }
       throw Error(kind + ' missing ' + selector);
     };
-    await wait(kind === 'detail' ? 'button.intraday-grid' : '.hud-simulation');
+    const visible = kind === 'minimal' ? market.watchlist.slice(0, 3) : market.watchlist;
+    const active = market.intradayBook.trades.filter(t => !t.exit && !t.canceled &&
+      visible.some(w => w.symbol === t.entry.symbol));
+    await wait(kind === 'detail' ? 'button.intraday-grid' : active.length ? '.hud-simulation' : '.hud-quote-turn');
     if (view) {
       win.setTitle('离线模拟 · ' + market.status.tradeDate + ' 上午 · 只读');
       await run("document.querySelectorAll('.detail-tabs button').forEach(b=>{if(!['分时能量','盘中策略'].includes(b.textContent))b.disabled=true})");
@@ -88,6 +91,21 @@ app.whenReady().then(async () => {
         assert.ok(header[2] >= 100 && header[3] >= 18);
         assert.deepEqual(header.slice(4), ['盘中策略','标准']);
         console.log('极简顶栏', header);
+      }
+      if (active.some(t => !t.blocked)) {
+        const geometry = () => run(`Array.from(document.querySelectorAll('.hud-quote-row'), row => {
+          const r = row.getBoundingClientRect();
+          return [r.y, r.height, row.querySelector('.hud-quote-price').getBoundingClientRect().x];
+        })`);
+        const before = await geometry();
+        const count = () => run("document.querySelectorAll('.hud-simulation').length");
+        assert.equal(await count(), active.length);
+        await new Promise(r => setTimeout(r, 3200));
+        assert.equal(await count(), active.filter(t => t.blocked).length);
+        assert.deepEqual(await geometry(), before);
+        await new Promise(r => setTimeout(r, 3000));
+        assert.equal(await count(), active.length);
+        assert.deepEqual(await geometry(), before);
       }
       opened = null;
       await run("document.querySelector('.strategy-tab').click()");

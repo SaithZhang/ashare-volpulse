@@ -2674,7 +2674,9 @@ body,
 }
 
 .strategy-tab:not(.active) { color: #79c0ff; background: #388bfd20; border-color: #388bfd66; white-space: nowrap; }
-.hud-simulation { grid-column: 4 / -1; text-align: right; font-weight: 600; white-space: nowrap; font-size: 10.5px; }
+/* 与紧凑量价徽章同高，切换时不挤动相邻行。 */
+.hud-quote-row-minimal > [class*="badge-vp-"] { padding: 0; }
+.hud-simulation { line-height: calc(9px * 1.5 + 2px); grid-column: 4 / -1; text-align: right; font-weight: 600; white-space: nowrap; font-size: 10.5px; }
 .intraday { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
 .intraday .panel-title, .intraday form { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 .intraday input { width: 74px; color: inherit; background: #0d1117; border: 1px solid #30363d; border-radius: 4px; padding: 4px; }
