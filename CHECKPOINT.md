@@ -135,3 +135,9 @@ IntradayMarketDesk 的 `/api/eastmoney` 依次尝试三个主机均失败并返�
 ## 2026-12-29 · 需求记录
 
 `feat/strategy-t-replay` 分支仅登记 [LLM 直接写入到价提醒](docs/specs/threshold-alerts.md#llm-直接写入到价提醒)。未开发、未配置提醒。接入方式待后续决定。
+
+## 2026-12-29 Windows x64 免安装包
+
+在 `feat/strategy-t-replay` 的 `1f3c23b` 用本机已部署的 v0.4.0 源码为朋友打包，保留双模式复盘。未合并其他分支的后续策略或行情源改动。通过 `APP_VERSION=0.4.0 npm run package:win -- -c.win.signExecutable=false -c.extraResources=LICENSE` 构建，显式指定版本以免脚本取到旧标签。成品 `release/ashare-volpulse-0.4.0-win-x64.zip` 含使用说明和依赖许可，未签名、未发布。SHA-256 为 `e6a5ffa27e556793f6e1cd6f55ddb7588b3e1886633600189a02c82866b4ba09`。
+
+类型检查、340 项测试、生产构建、12 月 28 日两种基线的全天只读回放通过。已核验 Electron 45.4.1 官方运行时校验值、EXE 架构与版本、ZIP 完整性和应用文件清单。包内主进程、预加载和界面文件与本机安装版一致。用 macOS Electron 在隔离目录加载包内 app.asar，验证看板渲染、托盘初始化、空自选、无密钥及公开行情写入。下一步在 Windows x64 干净目录解压实测启动、托盘与系统通知。
