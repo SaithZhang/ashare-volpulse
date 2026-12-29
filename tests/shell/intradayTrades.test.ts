@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { FusionStrategyEngine } from '../../src/core/fusionStrategyEngine';
 import { AppDatabase } from '../../src/main/storage/database';
 import { buildIntradayBook, priceIntradayBook, type ManualChange } from '../../src/shared/intradayTrades';
 import { buildEnergyChartDataset } from '../../src/shared/chartData';
@@ -10,6 +11,14 @@ import { recordedSignal } from '../replay/recordedSignal';
 
 const buy = recordedSignal({ triggerPrice: 3, isEntry: true });
 const date = buy.tradeDate;
+const edit = {
+  symbol: buy.symbol, createdAt: buy.createdAt + 1, kind: 'EDIT_PRICE',
+  beforeSide: 'FWD', afterSide: 'FWD', beforeDate: date, afterDate: date, beforePrice: 3, afterPrice: 3.2,
+} as const;
+const details = {
+  before: { side: 'FWD', entryDate: date, price: 3 },
+  after: { side: 'FWD', entryDate: date, price: 3.2 },
+};
 const sell = { ...recordedSignal({ action: 'SELL', triggerPrice: 2.95, entryPrice: 3,
   isEntry: false, exitReason: 'STOP_LOSS' }), id: 2, createdAt: buy.createdAt + 60000 };
 const item = { symbol: buy.symbol, name: buy.name, quote: null, prevSeries: [],
@@ -85,7 +94,7 @@ describe('本机盘中策略', () => {
     const change = { symbol: buy.symbol, createdAt: buy.createdAt + 1 };
     expect(price(make(buy, { ...change, kind: 'CLEAR' }, sell))).toMatchObject({ realized: 0, floating: 0 });
     expect(make({ ...change, kind: 'MANUAL_ENTRY' }, sell).trades).toHaveLength(0);
-    expect(price(make(buy, { ...change, kind: 'EDIT_PRICE' },
+    expect(price(make(buy, edit,
       { ...sell, fusionMeta: { ...sell.fusionMeta, entryPrice: 3.2 } })).realized).toBe(-500);
   });
 
@@ -111,7 +120,7 @@ describe('本机盘中策略', () => {
       const event = { ...buy, ruleKey: 'FUSION:510300.SH:BUY:2026-11-25:E1' };
       db.insertAlertEvent(event);
       db.insertAlertEvent(event);
-      const manual = { symbol: buy.symbol, recordedAt: buy.createdAt + 5, details: {} };
+      const manual = { symbol: buy.symbol, recordedAt: buy.createdAt + 5, details };
       db.recordFusionReview({ ...manual, kind: 'EDIT_PRICE' });
       expect(db.getIntradayBook(date, sell.createdAt).trades[0].edited).toBe(true);
       db.recordFusionReview({ ...manual, kind: 'CLEAR', recordedAt: manual.recordedAt + 1 });
@@ -125,5 +134,99 @@ describe('本机盘中策略', () => {
       db.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it.each(['2026-11-28T10:00:00', '2026-11-30T08:30:00'])('周五展示日按操作时间更新，%s 清除和回拨', time => {
+    const db = new AppDatabase(':memory:');
+    const friday = '2026-11-27';
+    const at = Date.parse(time + '+08:00');
+    try {
+      db.insertAlertEvent({ ...buy, tradeDate: friday, createdAt: Date.parse(friday + 'T13:00:00+08:00') });
+      const change = { symbol: buy.symbol, details: {
+        before: { ...details.before, entryDate: friday }, after: { ...details.after, entryDate: friday },
+      } };
+      db.recordFusionReview({ ...change, recordedAt: at - 1, kind: 'EDIT_PRICE' });
+      db.recordFusionReview({ ...change, recordedAt: at, kind: 'CLEAR' });
+      const row = (until: number) => db.getIntradayBook(friday, until).trades[0];
+      expect(row(at - 2).edited).toBeUndefined();
+      expect(row(at - 1).edited).toBe(true);
+      expect(row(at - 1).canceled).toBeUndefined();
+      expect(row(at).canceled).toBe(true);
+      expect(row(at - 2).canceled).toBeUndefined();
+      expect(row(at + 1).canceled).toBe(true);
+    } finally { db.close(); }
+  });
+
+  it('次日盘前手工补录中止旧跟踪，不补造成交', () => {
+    const db = new AppDatabase(':memory:');
+    try {
+      const at = Date.parse('2026-11-26T08:30:00+08:00');
+      db.insertAlertEvent(buy);
+      expect(db.getIntradayBook(date, at).trades[0].canceled).toBeUndefined();
+      db.recordFusionReview({ symbol: buy.symbol, recordedAt: at, kind: 'MANUAL_ENTRY', details: {} });
+      expect(price(db.getIntradayBook(date, at))).toMatchObject({ realized: 0, floating: 0, totalPct: null });
+    } finally { db.close(); }
+  });
+
+  it.each(['600000.SH', '510300.SH'])('%s 真实引擎跨日改价和二次改价后按原价结算', symbol => {
+    const db = new AppDatabase(':memory:');
+    const engine = new FusionStrategyEngine();
+    const previous = '2026-11-24';
+    const entry = { ...buy, symbol, tradeDate: previous, createdAt: buy.createdAt - 86400000 };
+    const params = { symbol, name: '测试', minuteIndex: 120 };
+    try {
+      db.insertAlertEvent(entry);
+      db.upsertFusionPosition(engine.recordManualEntry({ ...params, tradeDate: previous, price: 3, nowMs: entry.createdAt }));
+      const expectedDate = symbol === '600000.SH' ? date : previous;
+      for (const [i, price] of [3.1, 3.2].entries()) {
+        const nowMs = buy.createdAt + i;
+        const next = engine.recordManualEntry({ ...params, tradeDate: date, price, nowMs });
+        expect(next.entryDate).toBe(expectedDate);
+        db.saveManualFusionPosition(symbol, next, nowMs);
+      }
+      db.insertAlertEvent({ ...sell, symbol, ruleKey: `FUSION:${symbol}:SELL:${date}:STOP_LOSS:${expectedDate}`,
+        fusionMeta: { ...sell.fusionMeta, entryPrice: 3.2 } });
+      const book = db.getIntradayBook(date, sell.createdAt);
+      expect(book.gaps).toEqual([]);
+      expect(book.trades[0]).toMatchObject({ edited: true, entry: { tradeDate: previous }, exit: { tradeDate: date } });
+      expect(price(book).realized).toBe(symbol === '600000.SH' ? -5 : -500);
+    } finally { db.close(); }
+  });
+
+  it('跨日改价必须有连续的同方向记录，错价、错日和反向均不应配对', () => {
+    const symbol = '600000.SH';
+    const previous = '2026-11-24';
+    const entry = { ...buy, symbol, tradeDate: previous, createdAt: buy.createdAt - 86400000 };
+    const change = { ...edit, symbol, beforeDate: previous };
+    const exit = { ...sell, symbol, ruleKey: `FUSION:${symbol}:SELL:${date}:STOP_LOSS:${date}`,
+      fusionMeta: { ...sell.fusionMeta, entryPrice: 3.2 } };
+    for (const book of [
+      make(entry, exit), make(entry, { ...change, beforePrice: 2 }, exit),
+      make(entry, { ...change, afterSide: 'REV' }, exit),
+      make(entry, { ...change, beforeDate: date }, exit),
+      make(entry, change, { ...exit, ruleKey: exit.ruleKey.replace(/2026-11-25$/, previous) }),
+      make(entry, change, { ...exit, fusionMeta: { ...exit.fusionMeta, entryPrice: 3.3 } }),
+    ]) {
+      expect(book.gaps.length).toBeGreaterThan(0);
+      expect(book.trades[0].exit).toBeUndefined();
+    }
+  });
+
+  it('加权收益率使用各自有效名义金额，跨日用昨收，缺价或无本金没有百分比', () => {
+    const prev = '2026-11-24';
+    const stock = { ...buy, symbol: '600000.SH', id: 3, fusionMeta: { ...buy.fusionMeta, triggerPrice: 10 } };
+    const etf = { ...buy, tradeDate: prev, createdAt: buy.createdAt - 86400000 };
+    const book = make(etf, stock, sell);
+    const w = { ...item, prevSeries: [{ ...item.todaySeries[0], tradeDate: prev, minuteIndex: 239, price: 2.9 }] };
+    const stockItem = { ...item, symbol: stock.symbol, todaySeries: [{ ...item.todaySeries[0], price: 11 }] };
+    const r = priceIntradayBook(book, date, prev, [w, stockItem]);
+    expect(r.realizedPct).toBeCloseTo(-500 / 30000 * 100);
+    expect(r.floatingPct).toBeCloseTo(10);
+    expect(r.totalPct).toBeCloseTo(-400 / 31000 * 100);
+    expect(r.dailyPct).toBeCloseTo(600 / 30000 * 100);
+    expect(price(make())).toMatchObject({ realizedPct: null, floatingPct: null, totalPct: null, dailyPct: null });
+    expect(price(book)).toMatchObject({ floatingPct: null, totalPct: null, dailyPct: null });
+    expect(price(make(etf, sell)).dailyPct).toBeNull();
+    expect(price(make(buy, { ...edit, kind: 'CLEAR' }))).toMatchObject({ totalPct: null, dailyPct: null });
   });
 });

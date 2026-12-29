@@ -19,6 +19,12 @@ function money(n: number | null) {
   return <b className={getSignedToneClass(n)}>{n === null ? '—' : (n > 0 ? '+' : '') + n.toFixed(2)}</b>;
 }
 
+function summary(label: string, amount: number | null, pct: number | null) {
+  return <div><span>{label}</span>
+    <div>{money(amount)} <span className={getSignedToneClass(pct)}>{formatSignedPct(pct, 2)}</span></div>
+  </div>;
+}
+
 function leg(signal: ReplayFusionSignal, date: string) {
   const label = formatReplaySignal(signal);
   return <span title={label.reason}>
@@ -36,7 +42,7 @@ export function IntradayPanel({ market, onJump }: {
   const date = market?.status.tradeDate;
   const book = market?.intradayBook;
   if (!date || !book || market.status.replay) return <p>暂无本机盘中记录，回放信号不计入模拟。</p>;
-  const { rows, realized, floating, total, daily } = priceIntradayBook(book, date,
+  const { rows, realized, floating, total, daily, realizedPct, floatingPct, totalPct, dailyPct } = priceIntradayBook(book, date,
     market.status.prevTradeDate, market.watchlist, sizes, market.status);
   return <section className="panel-card intraday">
     <div className="panel-title"><strong>模拟 · {date} · 做 T</strong>
@@ -55,10 +61,13 @@ export function IntradayPanel({ market, onJump }: {
       </form>
     </div>
     <div className="intraday-summary">
-      <span>整笔已实现 {money(realized)}</span><span>浮动 {money(floating)}</span>
-      <span>合计 {money(total)}</span><span>当日增量 {money(daily)}</span>
+      {summary('整笔已实现', realized, realizedPct)}
+      {summary('浮动', floating, floatingPct)}
+      {summary('合计', total, totalPct)}
+      {summary('当日增量', daily, dailyPct)}
     </div>
-    <p>每笔按提醒价自动模拟，毛盈亏（元），未扣费和滑点。跨日增量从昨收起算。改价保留原提示价，忽略或清除中止模拟，不计平仓。</p>
+    <p>每笔按提醒价自动模拟，毛盈亏（元），未扣费和滑点。各项按有效笔的入场名义金额加权，当日增量中跨日笔按昨收计，非账户收益率。</p>
+    <p>改价保留原提示价，忽略或清除中止模拟，不计平仓。</p>
     {error && <p className="badge-warn">{error}</p>}
     {book.gaps.length > 0 && <p className="badge-warn">记录不完整，汇总仅含可匹配笔数 · {book.gaps.join(' · ')}</p>}
     {floating === null && <p className="badge-warn">行情陈旧、停牌或缺价，浮动及合计暂不可用。</p>}

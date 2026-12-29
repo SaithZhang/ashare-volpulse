@@ -73,6 +73,7 @@ try {
       .filter(e => e?.tradeDate === date).map(e => e.id).sort();
     assert.deepEqual(legs, expected.map(e => e.id).sort());
     let realized = 0, floating = 0, daily = 0;
+    let closedBase = 0, openBase = 0, dailyBase = 0;
     for (const t of result.rows) {
       if (t.canceled) continue;
       const w = watchlist.find(w => w.symbol === t.entry.symbol);
@@ -89,12 +90,27 @@ try {
       assert.equal(t.gross, pnl / 100);
       assert.ok(Math.abs(t.pct - pnl / Math.abs(multiplier) / t.entry.fusionMeta.triggerPrice) < 1e-7);
       assert.equal(t.daily, inc / 100);
-      if (t.exit) realized += pnl;
-      else floating += pnl;
+      const principal = t.entry.fusionMeta.triggerPrice * Math.abs(multiplier);
+      if (t.exit) {
+        realized += pnl;
+        closedBase += principal;
+      } else {
+        floating += pnl;
+        openBase += principal;
+      }
       daily += inc;
+      dailyBase += t.entry.tradeDate === date ? principal : w.prevSeries[0].price * Math.abs(multiplier);
     }
     assert.deepEqual([result.realized, result.floating, result.total, result.daily],
       [realized / 100, floating / 100, (realized + floating) / 100, daily / 100]);
+    // 盈亏为分，名义金额为元，两者之商即百分数。
+    for (const [actual, cents, base] of [
+      [result.realizedPct, realized, closedBase], [result.floatingPct, floating, openBase],
+      [result.totalPct, realized + floating, closedBase + openBase], [result.dailyPct, daily, dailyBase],
+    ]) {
+      if (base) assert.ok(Number.isFinite(actual) && Math.abs(actual - cents / base) < 1e-8);
+      else assert.equal(actual, null);
+    }
     if (process.argv.includes('--frames')) console.log(['FRAME', i, book.signals.length, result.realized ?? 'null', result.floating ?? 'null', result.total ?? 'null', result.daily ?? 'null'].join('|'));
   }
   if (process.argv.includes('--smoke') || process.argv.includes('--view')) {
@@ -111,7 +127,8 @@ try {
   if (!process.argv.includes('--frames')) {
     const leg = e => e && [e.fusionMeta.action, new Date(e.createdAt + 28800000).toISOString().slice(0, 19), e.fusionMeta.triggerPrice].join(' ');
     for (const t of result.rows) console.log(t.entry.symbol, leg(t.entry), leg(t.exit) ?? 'OPEN', t.current, t.quantity, t.pct?.toFixed(2), t.gross, t.daily);
-    const { realized, floating, total, daily } = result;
+    const { realized, floating, total, daily, realizedPct, floatingPct, totalPct, dailyPct } = result;
+    console.log('加权收益率 (%)', { realizedPct, floatingPct, totalPct, dailyPct });
     console.log('120 帧通过', market.intradayBook.signals.length, '点', { realized, floating, total, daily });
   }
 } finally {

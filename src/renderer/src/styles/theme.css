@@ -2676,10 +2676,12 @@ body,
 .strategy-tab:not(.active) { color: #79c0ff; background: #388bfd20; border-color: #388bfd66; white-space: nowrap; }
 .hud-simulation { grid-column: 4 / -1; text-align: right; font-weight: 600; white-space: nowrap; font-size: 10.5px; }
 .intraday { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
-.intraday .panel-title, .intraday form, .intraday-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.intraday .panel-title, .intraday form { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 .intraday input { width: 74px; color: inherit; background: #0d1117; border: 1px solid #30363d; border-radius: 4px; padding: 4px; }
 .intraday p, .intraday small:not(.tone-up, .tone-down), div.intraday-grid { color: var(--text-secondary); }
-.intraday-summary { margin: 12px 0; justify-content: space-between; padding: 12px; background: #388bfd10; font-size: 14px; }
+.intraday-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(146px, 1fr)); gap: 10px; margin: 12px 0; padding: 10px; background: #388bfd10; }
+.intraday-summary > div > span { color: var(--text-secondary); }
+.intraday-summary > div > div { display: flex; flex-wrap: wrap; gap: 2px 8px; margin-top: 4px; font-size: 14px; }
 .intraday-grid { display: grid; grid-template-columns: 1.3fr 1fr 1.15fr .9fr .75fr 1fr 1.1fr; align-items: center; gap: 6px; width: 100%; padding: 9px 6px; }
 button.intraday-grid { border: 0; border-top: 1px solid var(--border-subtle); background: transparent; text-align: left; font: inherit; color: inherit; cursor: pointer; }
 button.intraday-grid:hover { background: #388bfd14; }

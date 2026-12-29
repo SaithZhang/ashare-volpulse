@@ -53,12 +53,19 @@ app.whenReady().then(async () => {
       await run("document.querySelectorAll('.detail-tabs button').forEach(b=>{if(!['分时能量','盘中策略'].includes(b.textContent))b.disabled=true})");
       return;
     }
-    const sizes = await run(`Array.from(document.querySelectorAll('.intraday,.intraday-grid,.strategy-tab,.hud-simulation,.hud-minimal-stocks,.hud-actions button,.hud-brand-minimal,.hud-quote-price,.hud-quote-pct,.intraday-grid small')).map(el=>{
+    const sizes = await run(`Array.from(document.querySelectorAll('.intraday,.intraday-summary,.intraday-summary > div,.intraday-grid,.strategy-tab,.hud-simulation,.hud-minimal-stocks,.hud-actions button,.hud-brand-minimal,.hud-quote-price,.hud-quote-pct,.intraday-grid small')).map(el=>{
       const r=el.getBoundingClientRect(); return [el.className, Math.ceil(r.right), Math.ceil(r.bottom), el.scrollWidth-el.clientWidth];
     })`);
     assert.ok(sizes.every(([,right,,extra]) => right <= width && extra <= 1), JSON.stringify(sizes));
     if (kind === 'detail') {
       assert.equal(await run("document.querySelectorAll('button.intraday-grid').length"), market.intradayBook.trades.length);
+      const summary = await run(`Array.from(document.querySelectorAll('.intraday-summary > div'), d =>
+        [d.offsetTop, d.querySelector(':scope > div > span').textContent])`);
+      assert.equal(summary.length, 4);
+      assert.equal(new Set(summary.map(s => s[0])).size, 1);
+      assert.ok(summary.every(([, pct]) => /^(?:[+-]\d+\.\d{2}%|0\.00%|—)$/.test(pct)));
+      assert.ok(await run("document.querySelector('.intraday').textContent.includes('非账户收益率')"));
+      console.log('四项同排', summary.map(s => s[1]));
       await run("document.querySelector('input[name=stock]').value='200';document.querySelector('.intraday form').requestSubmit()");
       await wait('button.intraday-grid');
       assert.ok(await run("document.querySelector('.intraday').textContent.includes('200股')"));

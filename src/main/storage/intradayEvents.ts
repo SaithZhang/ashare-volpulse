@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { AlertEventRow } from '../../shared/types';
 import type { ManualChange } from '../../shared/intradayTrades';
 
-// 只取留存期内策略事件，不受普通告警分页上限影响。仅读手工操作种类，忽略配置和持仓详情。
+// 只取留存期内策略事件，不受普通告警分页上限影响。改价仅提取核对入场所需的前后字段。
 export function readIntradayEvents(db: DatabaseSync, date: string, until: number) {
   const alerts = db.prepare(`
     SELECT id, symbol, name, trade_date AS tradeDate, minute_index AS minuteIndex,
@@ -11,10 +11,18 @@ export function readIntradayEvents(db: DatabaseSync, date: string, until: number
       AND trade_date <= ? AND created_at <= ? ORDER BY created_at, id
   `).all(date, until) as unknown as (AlertEventRow & { meta: string })[];
   const changes = db.prepare(`
-    SELECT symbol, recorded_at AS createdAt, kind FROM fusion_review_events
-    WHERE kind IN ('CLEAR','EDIT_PRICE','MANUAL_ENTRY') AND trade_date <= ? AND recorded_at <= ?
-    ORDER BY recorded_at, id
-  `).all(date, until) as unknown as ManualChange[];
+    SELECT symbol, recorded_at AS createdAt, kind,
+      json_extract(edit, '$.before.side') AS beforeSide, json_extract(edit, '$.after.side') AS afterSide,
+      json_extract(edit, '$.before.entryDate') AS beforeDate, json_extract(edit, '$.after.entryDate') AS afterDate,
+      json_extract(edit, '$.before.price') AS beforePrice, json_extract(edit, '$.after.price') AS afterPrice
+    FROM (
+      SELECT id, symbol, recorded_at, kind,
+        CASE WHEN kind = 'EDIT_PRICE' AND json_valid(details_json) THEN details_json END AS edit
+      FROM fusion_review_events
+      -- 操作日可能晚于展示交易日（周末或次日盘前），只按操作时间截断。
+      WHERE kind IN ('CLEAR','EDIT_PRICE','MANUAL_ENTRY') AND recorded_at <= ?
+    ) ORDER BY recorded_at, id
+  `).all(until) as unknown as ManualChange[];
   return [...alerts.map(({ meta, ...row }): AlertEventRow => {
     let fusionMeta = null;
     try { fusionMeta = JSON.parse(meta); } catch { /* 缺口由配对层显示 */ }

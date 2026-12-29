@@ -6,6 +6,12 @@ export interface ManualChange {
   symbol: string;
   createdAt: number;
   kind: 'CLEAR' | 'EDIT_PRICE' | 'MANUAL_ENTRY';
+  beforeSide?: string | null;
+  afterSide?: string | null;
+  beforeDate?: string | null;
+  afterDate?: string | null;
+  beforePrice?: number | null;
+  afterPrice?: number | null;
 }
 export interface SignalTrade {
   entry: ReplayFusionSignal;
@@ -24,17 +30,32 @@ export interface IntradayBook {
 export function buildIntradayBook(date: string, until: number, events: readonly (AlertEventRow | ManualChange)[]): IntradayBook {
   const signals: ReplayFusionSignal[] = [];
   const trades: SignalTrade[] = [];
-  const open = new Map<string, SignalTrade>();
+  // 引擎当前识别的入场日和价格仅用于配对，不覆盖原始提示。
+  const open = new Map<string, { trade: SignalTrade; date: string; price: number }>();
   const seen = new Set<string>();
   const gaps: string[] = [];
   for (const row of events.filter(e => e.createdAt <= until).sort((a, b) =>
     a.createdAt - b.createdAt || ('id' in a && 'id' in b ? a.id - b.id : 0))) {
     const { symbol } = row;
-    const prior = open.get(symbol);
+    const tracking = open.get(symbol);
+    const prior = tracking?.trade;
     if ('kind' in row) {
-      if (!prior) continue;
-      if (row.kind === 'EDIT_PRICE') prior.edited = true;
-      else {
+      if (!tracking || !prior) continue;
+      if (row.kind === 'EDIT_PRICE') {
+        const side = prior.entry.fusionMeta.tradeSide ?? 'FWD';
+        const { afterDate, afterPrice } = row;
+        if (row.beforeSide !== side || row.afterSide !== side ||
+            row.beforeDate !== tracking.date || row.beforePrice !== tracking.price ||
+            !validPrice(afterPrice) || !afterDate || !/^\d{4}-\d{2}-\d{2}$/.test(afterDate) ||
+            afterDate < tracking.date || afterDate > getShanghaiParts(row.createdAt).dateStr ||
+            (isExchangeFundSymbol(symbol) && afterDate !== tracking.date)) {
+          gaps.push(symbol + ' 改价记录不匹配，保留原跟踪依据');
+          continue;
+        }
+        tracking.date = afterDate;
+        tracking.price = afterPrice;
+        prior.edited = true;
+      } else {
         prior.canceled = true;
         open.delete(symbol);
       }
@@ -69,13 +90,12 @@ export function buildIntradayBook(date: string, until: number, events: readonly 
       }
       const trade = { entry: signal };
       trades.push(trade);
-      open.set(symbol, trade);
+      open.set(symbol, { trade, date: tradeDate, price: meta.triggerPrice });
       continue;
     }
     const entryDate = row.ruleKey?.match(/:(\d{4}-\d\d-\d\d)$/)?.[1];
-    if (!prior || (prior.entry.fusionMeta.tradeSide === 'REV') !== reverse ||
-        (entryDate && prior.entry.tradeDate !== entryDate) ||
-        (!prior.edited && meta.entryPrice !== prior.entry.fusionMeta.triggerPrice)) {
+    if (!tracking || !prior || (prior.entry.fusionMeta.tradeSide === 'REV') !== reverse ||
+        (entryDate && tracking.date !== entryDate) || meta.entryPrice !== tracking.price) {
       if (today) gaps.push(symbol + ' 缺匹配开仓，未计盈亏');
       continue;
     }
@@ -127,16 +147,27 @@ export function priceIntradayBook(book: IntradayBook, date: string, prevDate: st
     const gross = end === null ? null : Math.round(diff(end, base) * quantity * 100) / 100;
     const pct = end === null ? null : diff(end, base) / base * 100;
     const daily = end === null || !validPrice(dailyBase) ? null : Math.round(diff(end, dailyBase) * quantity * 100) / 100;
-    return { ...trade, current, quantity, reverse, carry, gross, pct, daily };
+    return { ...trade, current, quantity, reverse, carry, gross, pct, daily, dailyBase };
   });
-  const sum = (field: 'gross' | 'daily', closed?: boolean) => {
+  // 分子和分母取同一组有效笔。反T的名义金额同样为正，跨日增量改用昨收。
+  const summarize = (field: 'gross' | 'daily', closed?: boolean) => {
     let cents = 0;
+    let principalCents = 0;
     for (const row of rows) {
       if (row.canceled || (closed !== undefined && !!row.exit !== closed)) continue;
-      if (row[field] === null) return null;
+      const base = field === 'daily' ? row.dailyBase : row.entry.fusionMeta.triggerPrice;
+      if (row[field] === null || !validPrice(base)) return { amount: null, pct: null };
       cents += Math.round(row[field] * 100);
+      principalCents += Math.round(base * row.quantity * 100);
     }
-    return cents / 100;
+    return { amount: cents / 100, pct: principalCents ? cents / principalCents * 100 : null };
   };
-  return { rows, realized: sum('gross', true), floating: sum('gross', false), total: sum('gross'), daily: sum('daily') };
+  const realized = summarize('gross', true);
+  const floating = summarize('gross', false);
+  const total = summarize('gross');
+  const daily = summarize('daily');
+  return {
+    rows, realized: realized.amount, floating: floating.amount, total: total.amount, daily: daily.amount,
+    realizedPct: realized.pct, floatingPct: floating.pct, totalPct: total.pct, dailyPct: daily.pct,
+  };
 }
