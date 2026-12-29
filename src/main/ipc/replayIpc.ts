@@ -1,7 +1,7 @@
 import type { ReplaySpeedMultiplier } from '../../shared/constants';
 import { IPC_CHANNELS } from '../../shared/ipc';
 import type { ReplayPluginUpdatePatch } from '../../shared/pluginTypes';
-import type { ReplayApplyParamsResult, ReplayMonitorParams } from '../../shared/types';
+import type { ReplayApplyParamsResult, ReplayMonitorParams, ReplayStrategyChoice } from '../../shared/types';
 import type { MainIpcContext } from './types';
 
 /** 注册独立复盘回放控制台 IPC（全异步适配插件防前视回放与 computeGeneration 竞态保护） */
@@ -83,6 +83,13 @@ export function registerReplayIpcHandlers(ctx: MainIpcContext): void {
       throw new Error('InteractiveReplayController is not initialized.');
     }
     return await runtime.interactiveReplayController.resetParams();
+  });
+
+  ipcMain.handle(IPC_CHANNELS.REPLAY_SET_STRATEGY, (_event, choice: ReplayStrategyChoice) => {
+    if (!runtime.interactiveReplayController) {
+      throw new Error('InteractiveReplayController is not initialized.');
+    }
+    return runtime.interactiveReplayController.setStrategy(choice);
   });
 
   ipcMain.handle(

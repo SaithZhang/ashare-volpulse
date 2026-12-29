@@ -1902,6 +1902,28 @@ body,
   border-top: 1px solid var(--border-subtle);
 }
 
+.trade-mode .replay-strategy-select {
+  width: auto;
+  max-width: min(260px, 100%);
+  padding: 4px 7px;
+  font-size: 12px;
+}
+
+.replay-plugin-focus {
+  padding-top: 6px;
+  line-height: 1.5;
+}
+
+.replay-plugin-points {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+  align-items: center;
+  max-height: 90px;
+  overflow-y: auto;
+}
+
 .trade-summary {
   margin: 6px 0;
 }

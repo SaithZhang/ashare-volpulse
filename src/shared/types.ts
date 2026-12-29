@@ -889,6 +889,10 @@ export type ReplayMonitorParams = Pick<
 
 export type ReplayTriggerReason = 'init' | 'load' | 'play' | 'seek' | 'step' | 'recompute';
 
+/** 仅在回放会话中生效。current 沿用自选分配及插件回放勾选，单选时只运行相应规则。 */
+export type ReplayNativeStrategy = 'current' | 'stock' | EtfStrategy;
+export type ReplayStrategyChoice = ReplayNativeStrategy | 'recorded' | `plugin:${string}`;
+
 /** 做 T 标记。策略重演与盘中提醒分开传输，均不参与回放告警派发。 */
 export type ReplayFusionSignal = AlertEventRow & {
   eventType: 'FUSION_BUY' | 'FUSION_SELL';
@@ -923,6 +927,7 @@ export interface ReplaySessionState {
   alerts: AlertDispatchPayload[];
   /** 截至当前分钟的盘中做 T 信号，倒序，只读且不参与通知或持仓更新。 */
   recordedFusionSignals: ReplayFusionSignal[];
+  strategyChoice: ReplayStrategyChoice;
   strategyReplay: ReplayStrategyState;
   /** 仅动态播放单步推进新触发的告警（load/seek/step/recompute 时为空，防误发声） */
   newlyTriggeredAlerts: AlertDispatchPayload[];

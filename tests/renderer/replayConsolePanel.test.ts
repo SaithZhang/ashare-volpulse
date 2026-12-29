@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import {
   ReplayConsoleContent,
+  replayStrategyTarget,
   resolveReplayKeyboardAction,
   resolveReplayLaunchBehavior,
   resolveReplaySoundDirection,
@@ -175,6 +176,7 @@ function makeReplayState(overrides?: Partial<ReplaySessionState>): ReplaySession
     marketState: makeDashboardState(),
     alerts: [alert],
     recordedFusionSignals: [],
+    strategyChoice: 'current',
     strategyReplay: { signals: [], carried: [], warnings: [] },
     newlyTriggeredAlerts: [],
     totalDayAlertCount: 1,
@@ -188,8 +190,7 @@ function renderConsole(overrides?: Partial<ReplayConsoleContentProps>): string {
   const st = makeReplayState();
   const props: ReplayConsoleContentProps = {
     replayState: st,
-    signalMode: 'strategy',
-    onSignalModeChange: vi.fn(),
+    onSelectStrategy: vi.fn(),
     selectedSymbol: MARKET_TOTAL_SYMBOL,
     replayMuted: true,
     paramsOpen: false,
@@ -231,6 +232,41 @@ function renderConsole(overrides?: Partial<ReplayConsoleContentProps>): string {
 }
 
 describe('ReplayConsolePanel helpers and UI', () => {
+  it('lists native and installed replay choices, keeps compatible symbols and separates plugin points', () => {
+    const market = makeDashboardState();
+    const stock = '002463.SZ';
+    const etf = '588000.SH';
+    market.watchlist = [stock, etf, '588170.SH'].map((symbol) => ({
+      ...market.indices[0], isIndex: false, symbol, name: symbol,
+    }));
+    const state = makeReplayState({
+      marketState: market, strategyChoice: 'plugin:demo.test',
+      replayPlugins: {
+        availablePlugins: [{
+          id: 'demo.test', name: '缩量回踩', version: '1.0', description: '确认后观察',
+          scope: ['watchlist'], configSchema: null, defaultConfig: { global: {}, perSymbol: {} },
+        }],
+        enabledPluginIds: ['demo.test'], configOverrides: {}, isCustomConfig: false,
+        stats: [], error: null, overlaysBySymbol: {}, badgesBySymbol: {},
+      },
+      alerts: [makeReplayAlert({
+        symbol: stock, eventType: 'PLUGIN_SIGNAL', direction: null, minuteIndex: 46,
+        createdAt: Date.parse('2026-11-25T10:16:59+08:00'),
+        pluginMeta: { pluginId: 'demo.test', pluginName: '缩量回踩', tone: 'up', tag: '回踩',
+          chartMarker: { label: 'B', shape: 'triangleUp', price: 68.5 } },
+      })],
+    });
+    const view = renderConsole({ replayState: state, selectedSymbol: stock });
+    for (const label of ['按自选设置', '个股 · Fusion 正 T', 'ETF · A 经典', 'ETF · D 12.28',
+      'JS · 缩量回踩', '实际提醒回放', '10:16 · 68.50']) expect(view).toContain(label);
+    expect(view).not.toContain('当日净盈亏');
+    expect(replayStrategyTarget(state, MARKET_TOTAL_SYMBOL)).toBe(stock);
+    expect(replayStrategyTarget({ ...state, strategyChoice: 'A' }, stock)).toBe(etf);
+    expect(replayStrategyTarget({ ...state, strategyChoice: 'D' }, '588170.SH')).toBe('588170.SH');
+    expect(replayStrategyTarget({ ...state, strategyChoice: 'stock' }, etf)).toBe(stock);
+    expect(replayStrategyTarget(makeReplayState({ strategyChoice: 'stock' }), etf)).toBeNull();
+  });
+
   it('shows only strategy pairs and their net cost in the default view', () => {
     const entry = recordedSignal({ triggerPrice: 2, tradeSide: 'REV', action: 'SELL', isEntry: true });
     const exit = recordedSignal({ tradeSide: 'REV', entryPrice: 2, triggerPrice: 1.99, isEntry: false });
@@ -244,7 +280,7 @@ describe('ReplayConsolePanel helpers and UI', () => {
     expect(html).toContain('已计费用 40.00 元');
     expect(html).toContain('当日净盈亏 +460.00 元');
     expect(html).not.toContain('仅实际提醒');
-    const actual = renderConsole({ replayState, signalMode: 'recorded' });
+    const actual = renderConsole({ replayState: { ...replayState, strategyChoice: 'recorded' } });
     expect(actual).toContain('仅实际提醒');
     expect(actual).not.toContain('当日净盈亏');
   });
@@ -255,8 +291,8 @@ describe('ReplayConsolePanel helpers and UI', () => {
     });
     const blocked = recordedSignal({ action: 'SELL', limitBlocked: true, unrealizedPct: -9.99 });
     const html = renderConsole({
-      signalMode: 'recorded',
       replayState: makeReplayState({
+        strategyChoice: 'recorded',
         stepIndex: 121, currentTimeLabel: '13:00', finished: false,
         recordedFusionSignals: [buyback, { ...blocked, id: 2 }],
       }),
@@ -270,7 +306,7 @@ describe('ReplayConsolePanel helpers and UI', () => {
     expect(html).not.toContain('-9.99%');
     expect(html).toContain('已移出自选');
     expect(html).toContain('查看全天');
-    expect(renderConsole({ signalMode: 'recorded' })).toContain('暂无做 T 记录');
+    expect(renderConsole({ replayState: makeReplayState({ strategyChoice: 'recorded' }) })).toContain('暂无做 T 记录');
   });
 
   it('resolves replay sound trigger strictly for unmuted dynamic play steps', () => {

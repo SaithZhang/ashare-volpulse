@@ -32,6 +32,7 @@ import type {
   ReplayAvailableDateInfo,
   ReplayMonitorParams,
   ReplaySessionState,
+  ReplayStrategyChoice,
   SecretStatus,
   TickerSearchResult,
   UiZoomToastPayload,
@@ -111,6 +112,7 @@ export const IPC_CHANNELS = {
   REPLAY_UPDATE_PARAMS: 'replay:update-params',
   REPLAY_RESET_PARAMS: 'replay:reset-params',
   REPLAY_UPDATE_PLUGINS: 'replay:update-plugins',
+  REPLAY_SET_STRATEGY: 'replay:set-strategy',
   REPLAY_APPLY_PARAMS_TO_LIVE: 'replay:apply-params-to-live',
   REPLAY_STATE_UPDATED: 'replay:state-updated',
   UPDATE_GET_STATE: 'update:get-state',
@@ -218,6 +220,7 @@ export interface PreloadApi {
   updateReplayParams(patch: Partial<ReplayMonitorParams>): Promise<ReplaySessionState>;
   resetReplayParams(): Promise<ReplaySessionState>;
   updateReplayPlugins(patch: ReplayPluginUpdatePatch): Promise<ReplaySessionState>;
+  setReplayStrategy(choice: ReplayStrategyChoice): Promise<ReplaySessionState>;
   applyReplayParamsToLive(): Promise<ReplayApplyParamsResult>;
   getUpdateState(): Promise<UpdateState>;
   checkForUpdates(): Promise<UpdateState>;

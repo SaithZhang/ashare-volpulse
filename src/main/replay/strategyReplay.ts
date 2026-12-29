@@ -15,6 +15,7 @@ import type {
   FusionStrategyConfig,
   IntradayBarRow,
   ReplayFusionSignal,
+  ReplayNativeStrategy,
   ReplayStrategyState,
   WatchlistItemRow,
 } from '../../shared/types';
@@ -57,10 +58,15 @@ export class StrategyReplay {
     }
   }
 
-  load(date: string, settings?: FusionStrategyConfig): void {
-    const items = this.db.getWatchlist().filter((item) => resolveFusionSymbolStrategy(item.symbol));
+  load(date: string, settings?: FusionStrategyConfig, choice: ReplayNativeStrategy = 'current'): void {
+    // 在建立历史模拟仓之前选择标的与规则，不能过滤已生成的信号或沿用另一策略的隔夜仓。
+    const items = this.db.getWatchlist().filter((item) => {
+      const id = resolveFusionSymbolStrategy(item.symbol);
+      if (choice === 'current') return id !== null;
+      return id === (choice === 'stock' ? 'fusion_high_avg_ref' : 'etf_dual_t_mutex');
+    });
     const config = new FusionStrategyEngine({ ...settings, enabled: true }).getConfig();
-    const key = JSON.stringify([config, items.map((item) => [item.symbol, item.name, parseEtfSelection(item).etfStrategy])]);
+    const key = JSON.stringify([choice, config, items.map((item) => [item.symbol, item.name, parseEtfSelection(item).etfStrategy])]);
     if (this.cacheKey !== key) this.invalidate();
     this.cacheKey = key;
     const dates = this.db.getRecordedBarDates().filter((d) => d <= date).sort();
@@ -69,7 +75,7 @@ export class StrategyReplay {
     for (const day of dates) {
       if (this.days.has(day)) continue;
       const prev = resolvePrevReplayTradeDate(day, dates, open);
-      this.days.set(day, this.runDay(day, prev, items, config));
+      this.days.set(day, this.runDay(day, prev, items, config, choice));
     }
     this.current = this.days.get(date) ?? null;
   }
@@ -85,7 +91,8 @@ export class StrategyReplay {
   }
 
   private runDay(
-    tradeDate: string, prev: string | null, items: WatchlistItemRow[], config: FusionStrategyConfig
+    tradeDate: string, prev: string | null, items: WatchlistItemRow[], config: FusionStrategyConfig,
+    choice: ReplayNativeStrategy
   ): StrategyDay {
     const prior = prev ? this.days.get(prev) : undefined;
     const result: StrategyDay = {
@@ -95,7 +102,8 @@ export class StrategyReplay {
       if (!result.warnings.has(reason)) result.warnings.set(reason, step);
     };
     if (!items.length) {
-      warn('当前自选中没有适用的股票或 ETF');
+      warn(choice === 'current' ? '当前自选中没有适用的股票或 ETF'
+        : choice === 'stock' ? '当前自选中没有适用的个股' : '当前自选中没有适用的 ETF');
       return result;
     }
     if (!prev || !prior) {
@@ -131,7 +139,8 @@ export class StrategyReplay {
     const baseline5dBars = loadMarketTotalMultiDayBaseline(this.db, tradeDate)?.bars ?? null;
     if (!baseline5dBars) warn('缺少多日基线，无法评估午后量能出场条件');
     const stocks = items.map((item) => ({
-      symbol: item.symbol, name: item.name, etfStrategy: parseEtfSelection(item).etfStrategy,
+      symbol: item.symbol, name: item.name,
+      etfStrategy: choice === 'A' || choice === 'D' ? choice : parseEtfSelection(item).etfStrategy,
       ...series(item.symbol), history: [] as IntradayBarRow[],
     }));
     const change = (index: typeof sse50, t: number) =>

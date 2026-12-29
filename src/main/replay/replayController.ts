@@ -29,7 +29,9 @@ import type {
   ReplayAvailableDateInfo,
   ReplayFusionSignal,
   ReplayMonitorParams,
+  ReplayNativeStrategy,
   ReplaySessionState,
+  ReplayStrategyChoice,
   ReplayTriggerReason,
 } from '../../shared/types';
 import type {
@@ -83,6 +85,10 @@ export function extractReplayParams(config: MonitorConfig): ReplayMonitorParams 
 }
 
 export { areReplayParamsEqual };
+
+function isNativeStrategy(choice: ReplayStrategyChoice): choice is ReplayNativeStrategy {
+  return choice === 'current' || choice === 'stock' || choice === 'A' || choice === 'D';
+}
 
 export function normalizeReplaySpeed(
   raw: unknown,
@@ -242,6 +248,9 @@ export class InteractiveReplayController {
   private readonly timerApi: ReplayTimerApi;
 
   private computeGeneration = 0;
+  // 等插件异步回放完成再发布新选项，避免切换期间把旧标记显示为新策略。
+  private requestedStrategy: ReplayStrategyChoice = 'current';
+  private strategyChoice: ReplayStrategyChoice = 'current';
   private controlActionSeq = 0;
   private loadedTradeDate: string | null = null;
   private loadedPrevTradeDate: string | null = null;
@@ -544,12 +553,18 @@ export class InteractiveReplayController {
     return this.emitState('recompute', []);
   }
 
+  async setStrategy(choice: ReplayStrategyChoice): Promise<ReplaySessionState> {
+    if (!isNativeStrategy(choice) && choice !== 'recorded' &&
+        !this.listReplayAvailablePlugins().some((p) => choice === 'plugin:' + p.id)) {
+      throw new Error('策略不可用，请检查插件是否已安装并支持回放');
+    }
+    this.requestedStrategy = choice;
+    if (!this.loadedTradeDate) this.strategyChoice = choice;
+    return this.recomputeSelection();
+  }
+
   /** 更新参与独立复盘回放的插件列表及临时非敏感参数覆写并立即重算 */
   async updateReplayPlugins(patch: ReplayPluginUpdatePatch): Promise<ReplaySessionState> {
-    this.controlActionSeq += 1;
-    this.stopTimer();
-    this.playing = false;
-
     if (patch.enabledPluginIds !== undefined) {
       const available = this.listReplayAvailablePlugins();
       const allowedSet = new Set(available.map((p) => p.id));
@@ -571,6 +586,13 @@ export class InteractiveReplayController {
       this.pluginConfigOverrides = nextOverrides;
     }
 
+    return this.recomputeSelection();
+  }
+
+  private async recomputeSelection(): Promise<ReplaySessionState> {
+    this.controlActionSeq += 1;
+    this.stopTimer();
+    this.playing = false;
     if (this.loadedTradeDate) {
       const gen = ++this.computeGeneration;
       const liveConfig = this.getLiveMonitorConfig();
@@ -732,11 +754,11 @@ export class InteractiveReplayController {
     const list: ReplayAvailablePluginMeta[] = [];
     for (const item of snapshot.plugins) {
       if (item.status === 'MODIFIED_PENDING_CONFIRM') continue;
-      if (item.manifest && item.manifest.supportsReplay === false) continue;
-      if (!item.manifest) continue;
+      if (!item.manifest?.supportsReplay || !item.manifest.hooks.evaluate) continue;
       list.push({
         id: item.id,
         name: item.manifest.name,
+        scope: item.manifest.scope,
         version: item.manifest.version,
         description: item.manifest.description,
         configSchema: item.manifest.configSchema,
@@ -746,8 +768,11 @@ export class InteractiveReplayController {
     return list;
   }
 
-  private resolveSelectedReplayPluginIds(): string[] {
+  private resolveSelectedReplayPluginIds(choice: ReplayStrategyChoice): string[] {
     if (!this.pluginHost) return [];
+    if (choice !== 'current') {
+      return choice.startsWith('plugin:') ? [choice.slice('plugin:'.length)] : [];
+    }
     const available = this.listReplayAvailablePlugins();
     const availableSet = new Set(available.map((p) => p.id));
 
@@ -843,7 +868,13 @@ export class InteractiveReplayController {
     let sparsePluginRes: SparseReplayPluginResult | null = null;
     let pluginErr: string | null = null;
 
-    const selectedPluginIds = this.resolveSelectedReplayPluginIds();
+    let choice = this.requestedStrategy;
+    if (choice.startsWith('plugin:') &&
+        !this.listReplayAvailablePlugins().some((p) => choice === 'plugin:' + p.id)) {
+      // 卸载或源码变化后不再运行原插件，恢复此前的组合设置。
+      choice = this.requestedStrategy = 'current';
+    }
+    const selectedPluginIds = this.resolveSelectedReplayPluginIds(choice);
     if (this.pluginHost && selectedPluginIds.length > 0 && frames.length > 0) {
       const req = this.buildReplayPluginRequest(
         generation,
@@ -948,7 +979,8 @@ export class InteractiveReplayController {
 
     // 等插件回放通过世代检查后，再一并切换原生策略和历史做 T 提醒。
     this.recordedFusionSignals = loadRecordedFusionSignals(this.db, resolvedTradeDate);
-    this.strategy.load(resolvedTradeDate, liveConfig.fusionStrategy);
+    if (isNativeStrategy(choice)) this.strategy.load(resolvedTradeDate, liveConfig.fusionStrategy, choice);
+    this.strategyChoice = choice;
     this.loadedTradeDate = resolvedTradeDate;
     this.loadedPrevTradeDate = resolvedPrevDate;
     this.cachedFrames = frames;
@@ -976,7 +1008,8 @@ export class InteractiveReplayController {
 
     const plugins: WorkerReplayPluginSpec[] = [];
     for (const item of snap.plugins) {
-      if (!selectedSet.has(item.id) || !item.manifest || !item.manifest.supportsReplay) continue;
+      if (!selectedSet.has(item.id) || item.status === 'MODIFIED_PENDING_CONFIRM' ||
+          !item.manifest?.supportsReplay || !item.manifest.hooks.evaluate) continue;
       const overrideCfg = this.pluginConfigOverrides[item.id];
       const effectiveCfg = sanitizeConfigValues(
         item.manifest.configSchema,
@@ -1126,7 +1159,7 @@ export class InteractiveReplayController {
   private buildReplayPluginsSessionState(stepIndex: number): ReplayPluginSessionState | null {
     if (!this.pluginHost) return null;
     const availablePlugins = this.listReplayAvailablePlugins();
-    const enabledPluginIds = this.resolveSelectedReplayPluginIds();
+    const enabledPluginIds = this.resolveSelectedReplayPluginIds(this.strategyChoice);
     const { overlaysBySymbol, badgesBySymbol } = sliceSparseReplayPluginOutput(
       this.sparsePluginResult,
       stepIndex
@@ -1181,7 +1214,9 @@ export class InteractiveReplayController {
       isCustomParams,
       marketState: frame ? frame.state : null,
       alerts: this.cumulativeAlertsByStep[stepIndex] ?? [],
-      strategyReplay: frame ? this.strategy.visible(stepIndex) : { signals: [], carried: [], warnings: [] },
+      strategyChoice: this.strategyChoice,
+      strategyReplay: frame && isNativeStrategy(this.strategyChoice)
+        ? this.strategy.visible(stepIndex) : { signals: [], carried: [], warnings: [] },
       recordedFusionSignals: frame
         ? this.recordedFusionSignals.filter((signal) => signal.minuteIndex + 1 <= stepIndex)
         : [],

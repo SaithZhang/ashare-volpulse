@@ -123,6 +123,7 @@ const api: PreloadApi = {
   resetReplayParams: () => ipcRenderer.invoke(IPC_CHANNELS.REPLAY_RESET_PARAMS),
   updateReplayPlugins: (patch: ReplayPluginUpdatePatch) =>
     ipcRenderer.invoke(IPC_CHANNELS.REPLAY_UPDATE_PLUGINS, patch),
+  setReplayStrategy: (choice) => ipcRenderer.invoke(IPC_CHANNELS.REPLAY_SET_STRATEGY, choice),
   applyReplayParamsToLive: () => ipcRenderer.invoke(IPC_CHANNELS.REPLAY_APPLY_PARAMS_TO_LIVE),
 
   getUpdateState: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_GET_STATE),

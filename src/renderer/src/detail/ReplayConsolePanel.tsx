@@ -6,6 +6,8 @@ import {
   PLUGIN_GLOBAL_MAX_BADGES_PER_SYMBOL,
   REPLAY_SPEED_MULTIPLIERS,
   areReplayParamsEqual,
+  isAShareStockSymbol,
+  isExchangeFundSymbol,
   type ReplaySpeedMultiplier,
 } from '../../../shared/constants';
 import type {
@@ -22,6 +24,7 @@ import type {
   MonitorConfig,
   ReplayMonitorParams,
   ReplaySessionState,
+  ReplayStrategyChoice,
   SlopeWindowOption,
 } from '../../../shared/types';
 import { playAlertSound, type AlertSoundTarget } from '../audio/alertSound';
@@ -202,10 +205,26 @@ export function resolveReplayKeyboardAction(params: {
   return null;
 }
 
+/** 只有切换到不适用当前标的的策略时，才定位到首个适用标的。 */
+export function replayStrategyTarget(state: ReplaySessionState, symbol: string): string | null {
+  const { strategyChoice: choice, marketState: market } = state;
+  if (!market || choice === 'current' || choice === 'recorded') return symbol;
+  const plugin = state.replayPlugins?.availablePlugins.find((p) => choice === 'plugin:' + p.id);
+  if (choice.startsWith('plugin:') && !plugin) return null;
+  const candidates = plugin
+    ? [
+        ...(plugin.scope.includes('market_total') ? [MARKET_TOTAL_SYMBOL] : []),
+        ...(plugin.scope.includes('indices') ? market.indices.map((s) => s.symbol) : []),
+        ...(plugin.scope.includes('watchlist') ? market.watchlist.map((s) => s.symbol) : []),
+      ]
+    : market.watchlist.map((s) => s.symbol).filter(choice === 'stock' ? isAShareStockSymbol : isExchangeFundSymbol);
+  return candidates.includes(symbol) ? symbol : candidates[0] ?? null;
+}
+
 export interface ReplayConsoleContentProps {
   replayState: ReplaySessionState | null;
-  signalMode: 'strategy' | 'recorded';
-  onSignalModeChange: (mode: 'strategy' | 'recorded') => void;
+  onSelectStrategy: (choice: ReplayStrategyChoice) => void;
+  strategyError?: string | null;
   selectedSymbol: string;
   uiZoomFactor?: number;
   replayMuted: boolean;
@@ -239,8 +258,8 @@ export interface ReplayConsoleContentProps {
 
 export function ReplayConsoleContent({
   replayState,
-  signalMode,
-  onSignalModeChange,
+  onSelectStrategy,
+  strategyError,
   selectedSymbol,
   uiZoomFactor,
   replayMuted,
@@ -272,6 +291,7 @@ export function ReplayConsoleContent({
   onUpdateReplayPlugins,
 }: ReplayConsoleContentProps) {
   const chartPanel = useRef<HTMLElement>(null);
+  const lastSimulation = useRef<ReplayStrategyChoice>('current');
   const [pluginsPanelOpen, setPluginsPanelOpen] = useState<boolean>(false);
   const [pluginInputDrafts, setPluginInputDrafts] = useState<Record<string, string>>({});
   const market = replayState?.marketState ?? null;
@@ -284,8 +304,16 @@ export function ReplayConsoleContent({
   const playing = Boolean(replayState?.playing);
   const params = replayState?.params ?? null;
   const alerts = replayState?.alerts ?? [];
-  const strategy = signalMode === 'strategy';
-  const signals = (strategy ? replayState?.strategyReplay.signals : replayState?.recordedFusionSignals) ?? [];
+  const choice = replayState?.strategyChoice ?? 'current';
+  const recorded = choice === 'recorded';
+  const pluginMode = choice.startsWith('plugin:');
+  const selectedPlugin = replayPlugins?.availablePlugins.find((p) => choice === 'plugin:' + p.id);
+  const pluginError = replayPlugins?.stats.find((p) => p.pluginId === selectedPlugin?.id)?.error;
+  const target = replayState ? replayStrategyTarget(replayState, selectedSymbol) : null;
+  const pluginSignals = selectedPlugin ? alerts.filter((a) =>
+    a.symbol === selectedSymbol && a.pluginMeta?.pluginId === selectedPlugin.id
+  ).reverse() : [];
+  const signals = (recorded ? replayState?.recordedFusionSignals : replayState?.strategyReplay.signals) ?? [];
   const jumpToSignal = (signal: (typeof signals)[number]) => {
     onSelectSymbol(signal.symbol);
     onSeek(signal.minuteIndex + 1);
@@ -755,7 +783,9 @@ export function ReplayConsoleContent({
             >
               {stock.name}
               {(['BUY', 'SELL'] as const).map((action) => {
-                const triggered = signals.some(
+                const triggered = pluginMode ? alerts.some((a) =>
+                  a.symbol === stock.symbol && a.pluginMeta?.chartMarker?.label === action[0]
+                ) : signals.some(
                   (s) => s.symbol === stock.symbol && !s.fusionMeta.limitBlocked && s.fusionMeta.action === action
                 );
                 return triggered && (
@@ -865,7 +895,7 @@ export function ReplayConsoleContent({
               min={0}
               max={maxStep}
               value={stepIndex}
-              disabled={totalSteps === 0}
+              disabled={busy || totalSteps === 0}
               onChange={(e) => onSeek(Number(e.target.value))}
             />
             <div className="replay-timeline-ticks">
@@ -877,21 +907,79 @@ export function ReplayConsoleContent({
             </div>
           </div>
           <div className="trade-mode">
-            <strong>做 T</strong>
+            <strong>信号</strong>
             <div className="segmented-group">
-              {(['strategy', 'recorded'] as const).map((mode) => (
-                <button type="button" key={mode} aria-pressed={signalMode === mode}
-                  className={`seg-btn ${signalMode === mode ? 'active' : ''}`}
-                  onClick={() => onSignalModeChange(mode)}>
-                  {mode === 'strategy' ? '策略复盘' : '实际提醒回放'}
-                </button>
-              ))}
+              <button type="button" aria-pressed={!recorded} disabled={busy}
+                className={`seg-btn ${!recorded ? 'active' : ''}`}
+                onClick={() => {
+                  const last = lastSimulation.current;
+                  const missing = last.startsWith('plugin:') &&
+                    !replayPlugins?.availablePlugins.some((p) => last === 'plugin:' + p.id);
+                  if (recorded) onSelectStrategy(missing ? 'current' : last);
+                }}>策略复盘</button>
+              <button type="button" aria-pressed={recorded} disabled={busy}
+                className={`seg-btn ${recorded ? 'active' : ''}`}
+                onClick={() => {
+                  if (recorded) return;
+                  lastSimulation.current = choice;
+                  onSelectStrategy('recorded');
+                }}>实际提醒回放</button>
             </div>
-            <span className="tone-up">B 买入</span><span className="tone-down">S 卖出</span>
-            <span className="replay-signal-note">{strategy
-              ? '当前策略按分钟重演 · 忽略人工操作 · 模拟成交'
-              : '仅显示当时发出的提醒 · 不推断成交数量'}</span>
+            {!recorded && (
+              <select className="text-input replay-strategy-select" aria-label="复盘策略"
+                value={choice} disabled={busy} title={selectedPlugin?.description ?? '只影响本次回放，保留当前进度'}
+                onChange={(e) => onSelectStrategy(e.target.value as ReplayStrategyChoice)}>
+                <option value="current">按自选设置</option>
+                <optgroup label="内置做 T">
+                  <option value="stock">个股 · Fusion 正 T</option>
+                  <option value="A">ETF · A 经典</option>
+                  <option value="D">ETF · D 12.28</option>
+                </optgroup>
+                {!!replayPlugins?.availablePlugins.length && (
+                  <optgroup label="JS 插件">
+                    {replayPlugins.availablePlugins.map((p) =>
+                      <option key={p.id} value={'plugin:' + p.id}>JS · {p.name}</option>
+                    )}
+                  </optgroup>
+                )}
+              </select>
+            )}
+            {!pluginMode && <><span className="tone-up">B 买入</span><span className="tone-down">S 卖出</span></>}
+            <span className="replay-signal-note" role="status">
+              {choice === 'current' && isAShareStockSymbol(selectedSymbol) && '个股正 T · '}
+              {busy ? '正在加载回放…' : recorded ? '盘中做 T 提醒 · 不推断成交'
+                : pluginMode ? '分钟信号 · 不计模拟盈亏' : '按分钟模拟 · 不改盘中设置'}
+            </span>
+            {strategyError && <span className="tone-warn" role="alert">{strategyError}</span>}
+            {target !== selectedSymbol && (
+              target ? <button type="button" className="btn btn-sm" onClick={() => onSelectSymbol(target)}>
+                当前标的不适用，查看 {target}
+              </button> : <span className="tone-warn">自选中暂无适用标的</span>
+            )}
           </div>
+          {pluginMode && selectedPlugin && (
+            <div className="replay-plugin-focus">
+              <span className="replay-signal-note">{selectedPlugin.description}</span>
+              <div className="replay-plugin-points">
+                {params?.alertsEnabled === false ? <span className="tone-warn">回放告警已关闭，仅显示插件指标</span>
+                  : pluginError ? <span className="tone-warn">{pluginError}</span>
+                  : !pluginSignals.length && !replayPlugins?.error && (
+                    <span className="replay-signal-note">截至 {currentTimeLabel}，{displayName} 暂无插件信号</span>
+                  )}
+                {pluginSignals.map((a) => {
+                  const marker = a.pluginMeta?.chartMarker;
+                  return <button key={a.id} type="button" className="btn btn-sm"
+                    title={a.message} onClick={() => onClickAlertItem(a)}>
+                    <b className={a.pluginMeta?.tone === 'up' ? 'tone-up' : a.pluginMeta?.tone === 'down' ? 'tone-down' : ''}>
+                      {marker?.label ?? a.pluginMeta?.tag}
+                    </b> {a.minuteIndex === -1 ? '09:25' : formatClockTime(a.createdAt).slice(0, 5)}
+                    {marker?.price != null && ' · ' + formatPrice(marker.price, a.symbol)}
+                  </button>;
+                })}
+                {stepIndex < maxStep && <button type="button" className="btn btn-sm" onClick={() => onSeek(maxStep)}>查看全天</button>}
+              </div>
+            </div>
+          )}
         </section>
       )}
 
@@ -1010,7 +1098,7 @@ export function ReplayConsoleContent({
       )}
 
       {/* 可折叠「插件回放」面板（分钟级近似回测 + 临时非敏感调参 + 触发统计） */}
-      {replayPlugins &&
+      {(choice === 'current' || pluginMode) && replayPlugins &&
         (replayPlugins.availablePlugins.length > 0 || replayPlugins.error) && (
           <section className="panel-card compact-card">
             <div className="panel-title" style={{ marginBottom: pluginsPanelOpen ? '8px' : 0 }}>
@@ -1069,7 +1157,7 @@ export function ReplayConsoleContent({
                   提示：复盘回放为同一份 <code>evaluate</code> 代码的<strong>分钟级近似回测</strong>
                   （取每分钟收盘价，不执行 <code>onSchedule</code> / <code>onAlert</code> 且不注入密钥，严格防前视）。
                 </div>
-                {replayPlugins.availablePlugins.map((plugin) => {
+                {replayPlugins.availablePlugins.filter((p) => !pluginMode || p.id === selectedPlugin?.id).map((plugin) => {
                   const checked = replayPlugins.enabledPluginIds.includes(plugin.id);
                   const stat = replayPlugins.stats.find((s) => s.pluginId === plugin.id);
                   const currentCfg: PluginConfigValues =
@@ -1277,7 +1365,7 @@ export function ReplayConsoleContent({
                           <input
                             type="checkbox"
                             checked={checked}
-                            disabled={busy}
+                            disabled={busy || pluginMode}
                             onChange={(e) => togglePlugin(e.target.checked)}
                           />
                           <strong>{plugin.name}</strong>
@@ -1389,11 +1477,11 @@ export function ReplayConsoleContent({
       )}
 
       {market && replayState && (
-        <ReplayTradeList active={strategy} state={replayState} selectedSymbol={selectedSymbol}
+        <ReplayTradeList active={!recorded && !pluginMode} state={replayState} selectedSymbol={selectedSymbol}
           onJump={jumpToSignal} onFullDay={() => onSeek(maxStep)} />
       )}
 
-      {market && !strategy && (
+      {market && recorded && (
         <section className="panel-card compact-card replay-signals">
           <div className="panel-title">
             <span>做 T 信号 · 全部标的 {signals.length} 条</span>
@@ -1615,7 +1703,7 @@ export function ReplayConsolePanel({
   onMonitorConfigApplied,
 }: ReplayConsolePanelProps) {
   const [replayState, setReplayState] = useState<ReplaySessionState | null>(null);
-  const [signalMode, setSignalMode] = useState<'strategy' | 'recorded'>('strategy');
+  const [strategyError, setStrategyError] = useState<string | null>(null);
   const [selectedSymbol, setSelectedSymbol] = useState<string>(
     launchRequest?.symbol || MARKET_TOTAL_SYMBOL
   );
@@ -1772,6 +1860,7 @@ export function ReplayConsolePanel({
   // 键盘播控捷径（Space 播放/暂停，← / → 单步前后退）
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (busy) return;
       const target = e.target as HTMLElement | null;
       const action = resolveReplayKeyboardAction({
         key: e.key,
@@ -1809,7 +1898,7 @@ export function ReplayConsolePanel({
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [applyIncomingState]);
+  }, [applyIncomingState, busy]);
 
   const buildNumericPatchFromDraft = useCallback((): Partial<ReplayMonitorParams> => {
     const base = replayState?.params;
@@ -1842,6 +1931,21 @@ export function ReplayConsolePanel({
       cooldownMinutes: parseFiniteOrFallback(paramDraft.cooldownMinutes, base.cooldownMinutes),
     };
   }, [paramDraft, replayState?.params]);
+
+  const handleSelectStrategy = async (choice: ReplayStrategyChoice) => {
+    setBusy(true);
+    setStrategyError(null);
+    try {
+      const next = await window.api.setReplayStrategy(choice);
+      applyIncomingState(next, false);
+      const target = replayStrategyTarget(next, selectedSymbolRef.current);
+      if (target) setSelectedSymbol(target);
+    } catch {
+      setStrategyError('切换失败，请刷新日期并检查插件状态');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleSelectDate = (tradeDate: string) => {
     setBusy(true);
@@ -1939,8 +2043,8 @@ export function ReplayConsolePanel({
   return (
     <ReplayConsoleContent
       replayState={replayState}
-      signalMode={signalMode}
-      onSignalModeChange={setSignalMode}
+      onSelectStrategy={handleSelectStrategy}
+      strategyError={strategyError}
       selectedSymbol={selectedSymbol}
       uiZoomFactor={uiZoomFactor}
       replayMuted={replayMuted}

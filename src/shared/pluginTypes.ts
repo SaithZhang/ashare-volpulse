@@ -728,6 +728,7 @@ export interface SparseReplayPluginResult {
 export interface ReplayAvailablePluginMeta {
   readonly id: string;
   readonly name: string;
+  readonly scope: readonly PluginScopeTarget[];
   readonly version: string;
   readonly description: string;
   readonly configSchema: PluginConfigSchema | null;

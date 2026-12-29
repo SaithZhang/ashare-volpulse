@@ -43,6 +43,34 @@ describe('isolated strategy replay', () => {
   });
   afterEach(() => { controller.dispose(); db.close(); });
 
+  it('switches replay rules before overnight carry, keeping the playhead and live overrides intact', async () => {
+    db.upsertWatchlistItem({ ...db.getWatchlist()[0], customThresholdsJson: '{"etfStrategy":"A"}' });
+    seed(db, 1, (t) => t < 29 ? 1 : 0.995);
+    seed(db, 2, (t) => t <= 10 ? 1.095 : 1.01);
+    db.insertAlertEvent(recordedSignal());
+    const watch = db.getWatchlist();
+    const before = db.getAlertEvents();
+    await controller.loadDate(dates[2]);
+    const original = await controller.seek(5);
+    expect(original.strategyReplay.carried[0].fusionMeta.etfStrategy).toBe('A');
+    await controller.play();
+    const d = await controller.setStrategy('D');
+    expect(d).toMatchObject({ strategyChoice: 'D', playing: false, tradeDate: dates[2], stepIndex: 5 });
+    expect(d.strategyReplay.carried[0].fusionMeta.etfStrategy).toBe('D');
+    expect(d.newlyTriggeredAlerts).toEqual([]);
+    expect((await controller.setStrategy('stock')).strategyReplay).toMatchObject({ carried: [], signals: [] });
+    const actual = await controller.setStrategy('recorded');
+    expect(actual.recordedFusionSignals).toEqual(original.recordedFusionSignals);
+    expect(actual.strategyReplay).toEqual({ carried: [], signals: [], warnings: [] });
+    await expect(controller.setStrategy('plugin:unknown')).rejects.toThrow('策略不可用');
+    expect(controller.getState().strategyChoice).toBe('recorded');
+    expect((await controller.setStrategy('A')).strategyReplay).toEqual(original.strategyReplay);
+    expect((await controller.setStrategy('current')).strategyReplay).toEqual(original.strategyReplay);
+    expect(db.getAlertEvents()).toEqual(before);
+    expect(db.getWatchlist()).toEqual(watch);
+    expect(db.getFusionPositions()).toEqual([]);
+  });
+
   it('recomputes from completed minutes regardless of recorded actions, with no future or live writes', async () => {
     seed(db, 1, (t) => t < 29 ? 1 : t < 45 ? 0.995 : 1.005);
     db.insertAlertEvent(recordedSignal());
