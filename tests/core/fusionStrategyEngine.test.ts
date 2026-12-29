@@ -1110,6 +1110,80 @@ describe('ETF 按标的切换 A / D', () => {
     return makeBars(Array(t + 1).fill(100), () => price);
   }
 
+  describe.each(['FWD', 'REV'] as const)('%s 均价线五根确认', (side) => {
+    const rev = side === 'REV';
+    const count = rev ? 'aboveVwapCount' : 'belowVwapCount';
+    const exitReason = rev ? 'REV_RECLAIM_VWAP' : 'ACT15_T2_VWAP_BREAK';
+    const price = rev ? 1.003 : 0.997;
+
+    describe.each(['A', 'D'] as const)('策略 %s', (etfStrategy) => {
+      it.each([
+        { scenario: '连续达标', A: 40, D: 40 },
+        { scenario: '40 不达标', A: 45, D: 45 },
+        { scenario: '40 缺失', A: 41, D: 45 },
+        { scenario: '40 随 41 补齐', A: 41, D: 45 },
+      ])('$scenario，A 在 $A、D 在 $D 退出', (test) => {
+        const engine = new FusionStrategyEngine({ enabled: true });
+        engine.recordManualEntry({ ...manual, side, etfStrategy });
+        const exitAt = test[etfStrategy];
+        const gap = test.scenario === '40 缺失' || test.scenario === '40 随 41 补齐';
+        const series = makeBars(Array(46).fill(100), (t) =>
+          t < 36 || (t === 40 && test.scenario === '40 不达标') ? 1 : price);
+
+        for (let t = 35; t <= exitAt; t++) {
+          // 断档期间不评估 40。补齐时 40 存在于历史序列，但最新闭合分钟已是 41。
+          if (t === 40 && gap) continue;
+          const bars = series.slice(0, t + 1).filter((b) =>
+            test.scenario !== '40 缺失' || b.minuteIndex !== 40);
+          const input = { ...batch, symbols: [frame(bars, etfStrategy)] };
+          const result = engine.evaluate(input);
+          const position = engine.getPositions()[0];
+          expect(result.changedPositions).toEqual([position]);
+          expect(position.lastEvalMinuteIndex).toBe(t);
+          if (t < exitAt) {
+            expect(result.triggeredEvents).toEqual([]);
+            expect(result.symbolStates[symbol]).toMatchObject({ inPosition: true, positionSide: side });
+            expect(position).toMatchObject({
+              status: 'OPEN', side, entryConfig: { etfStrategy }, [count]: t < 40 ? t - 35 : t - 40,
+            });
+          } else {
+            // 事件记实时快照分钟，持仓记刚评估的闭合分钟。
+            expect(result.triggeredEvents).toHaveLength(1);
+            expect(result.triggeredEvents[0]).toMatchObject({
+              symbol, minuteIndex: exitAt + 1, eventType: rev ? 'FUSION_BUY' : 'FUSION_SELL',
+              fusionMeta: { etfStrategy, tradeSide: side, isEntry: false, exitReason,
+                limitBlocked: false, triggerPrice: price },
+            });
+            expect(position).toMatchObject({ status: 'CLOSED', availShares: 0, frozenShares: 1 });
+            expect(result.symbolStates[symbol]).toMatchObject({ inPosition: false, positionSide: null });
+          }
+          expect(engine.evaluate(input).triggeredEvents).toEqual([]);
+          expect(engine.getPositions()[0]).toEqual(position);
+        }
+      });
+
+      it('实时止损优先于同帧均价线退出，封板时保留原有计数差异', () => {
+        const engine = new FusionStrategyEngine({ enabled: true });
+        engine.recordManualEntry({ ...manual, side, etfStrategy });
+        const bars = makeBars(Array(41).fill(100), (t) => t < 36 ? 1 : price);
+        for (let t = 36; t < 40; t++) {
+          expect(engine.evaluate({ ...batch, symbols: [frame(bars.slice(0, t + 1))] }).triggeredEvents).toEqual([]);
+        }
+        const locked = { ...batch, symbols: [frame(bars, 'A', rev ? 1.2 : 0.8)] };
+        const reason = rev ? 'REV_STOP_LOSS' : 'STOP_LOSS';
+        const result = engine.evaluate(locked);
+        expect(result.triggeredEvents).toHaveLength(1);
+        expect(result.triggeredEvents[0].fusionMeta).toMatchObject({
+          etfStrategy, tradeSide: side, exitReason: reason, limitBlocked: true,
+        });
+        expect(engine.getPositions()[0]).toMatchObject({
+          status: 'OPEN', side, pendingExitReason: reason, [count]: etfStrategy === 'A' ? 5 : 4,
+        });
+        expect(engine.evaluate(locked).triggeredEvents).toEqual([]);
+      });
+    });
+  });
+
   it('复盘按实际参数记录贴线拦截与跳过原因，重复轮询不新建判断，回放与午休不采集', () => {
     const engine = new FusionStrategyEngine({ enabled: true });
     const bars = buildEntrySignalBars().map((bar) =>
@@ -1146,6 +1220,11 @@ describe('ETF 按标的切换 A / D', () => {
       symbols: [frame(bars), { ...frame(bars, 'A'), symbol: '159915.SZ' },
         { ...frame(bars), symbol: '600519.SH' }],
     };
+    const classic = new FusionStrategyEngine({ enabled: true, etfStrategy: 'A' });
+    const blocked = classic.evaluate({ ...input, captureReview: true, symbols: [frame(bars)] });
+    expect(blocked.triggeredEvents).toEqual([]);
+    expect(blocked.decisions[symbol][rev ? 'reverse' : 'forward']).toBe('近三分钟未贴线');
+    expect(classic.getPositions()[0].status).toBe('CLOSED');
     const result = engine.evaluate(input);
     expect(result.triggeredEvents).toHaveLength(1);
     expect(result.triggeredEvents[0]).toMatchObject({
@@ -1168,6 +1247,25 @@ describe('ETF 按标的切换 A / D', () => {
         availShares: 0, frozenShares: 1, entriesToday: rev ? 0 : 1, revEntriesToday: rev ? 1 : 0,
       });
     }
+  });
+
+  it('从 A 切到 D 后原仓仍按 A 平仓，交收后新仓才使用 D', () => {
+    const engine = new FusionStrategyEngine({ enabled: true });
+    engine.recordManualEntry(manual);
+    engine.updateConfig({ etfStrategy: 'D' });
+    const closed = engine.evaluate({ ...batch, symbols: [frame(uniform(29, 1), undefined, 0.97)] });
+    expect(closed.triggeredEvents[0].fusionMeta).toMatchObject({
+      etfStrategy: 'A', tradeSide: 'FWD', exitReason: 'STOP_LOSS',
+    });
+    const bars = buildEntrySignalBars().map((bar) =>
+      bar.minuteIndex >= 26 && bar.minuteIndex < 29 ? { ...bar, price: 1.004 } : bar);
+    const next = { ...batch, tradeDate: '2026-12-28', symbols: [frame(bars)] };
+    expect(engine.evaluate(next).triggeredEvents[0].fusionMeta).toMatchObject({
+      etfStrategy: 'D', tradeSide: 'FWD', isEntry: true,
+    });
+    expect(engine.getPositions()[0]).toMatchObject({
+      status: 'OPEN', entryDate: next.tradeDate, entryConfig: { etfStrategy: 'D' },
+    });
   });
 
   it('A 标准版开仓后即使改预设、改价、重启和反复切换，连续五根 1.997 也不触发 0.1% 出场', () => {
