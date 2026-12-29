@@ -1,3 +1,5 @@
+import { readIntradayEvents } from './intradayEvents';
+import { buildIntradayBook } from '../../shared/intradayTrades';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -709,8 +711,22 @@ export class AppDatabase {
   // 5. alert_events
   // ---------------------------------------------------------------------------
 
+  private bookCache?: { date: string; until: number; next: number; book: ReturnType<typeof buildIntradayBook> };
+
+  getIntradayBook(date: string, until: number) {
+    if (!this.bookCache || this.bookCache.date !== date || until < this.bookCache.until || until >= this.bookCache.next) {
+      const events = readIntradayEvents(this.db, date, Number.MAX_SAFE_INTEGER);
+      const book = buildIntradayBook(date, until, events);
+      // 时钟回拨后只在下一个已存事件到达时重建，正常轮询由写入主动失效。
+      const next = events.reduce((n, e) => e.createdAt > until ? Math.min(n, e.createdAt) : n, Infinity);
+      this.bookCache = { date, until, next, book };
+    }
+    return this.bookCache.book;
+  }
+
   insertAlertEvent(event: AlertEventInput): number {
     const eventType: AlertEventType = event.eventType ?? 'VOLUME_SLOPE';
+    if (eventType.startsWith('FUSION_')) this.bookCache = undefined;
     const thresholdMetaJson = event.thresholdMeta ? JSON.stringify(event.thresholdMeta) : null;
     const fusionMetaJson = event.fusionMeta ? JSON.stringify(event.fusionMeta) : null;
     const result = this.db
@@ -836,6 +852,7 @@ export class AppDatabase {
     dedupKey?: string;
   }): boolean {
     try {
+      if (['CLEAR', 'EDIT_PRICE', 'MANUAL_ENTRY'].includes(event.kind)) this.bookCache = undefined;
       this.db.prepare(
         `INSERT INTO fusion_review_events
           (trade_date, symbol, minute_index, recorded_at, kind, dedup_key, details_json)
@@ -1189,6 +1206,7 @@ export class AppDatabase {
     }
 
     const cutoffDate = recentOpenDays[recentOpenDays.length - 1];
+    this.bookCache = undefined;
     const deleted = this.runInTransaction(() => {
       const barsRes = this.db
         .prepare('DELETE FROM intraday_bars WHERE trade_date < ?')

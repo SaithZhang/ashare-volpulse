@@ -530,6 +530,7 @@ export interface MarketDashboardState {
   recentAlerts: AlertEventInput[];
   /** Fusion 做 T 策略全局与单标的实时状态（可选，向后兼容旧状态） */
   fusion?: FusionDashboardState;
+  intradayBook?: import('./intradayTrades').IntradayBook;
 }
 
 export type SecretSource = 'safeStorage' | 'env' | 'credentialsFile' | 'none';
@@ -634,7 +635,7 @@ export interface WindowSize {
 }
 
 /** 详情浮层页签 */
-export type DetailTab = 'chart' | 'replay' | 'watchlist' | 'alerts' | 'settings';
+export type DetailTab = 'strategy' | 'chart' | 'replay' | 'watchlist' | 'alerts' | 'settings';
 
 /** 打开详情浮层的可选参数 */
 export interface OpenDetailOptions {

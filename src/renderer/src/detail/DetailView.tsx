@@ -1,3 +1,4 @@
+import { IntradayPanel } from './IntradayPanel';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ALL_INDEX_SYMBOLS, MARKET_TOTAL_SYMBOL } from '../../../shared/constants';
 import type {
@@ -453,6 +454,8 @@ export function DetailView() {
             >
               分时能量
             </button>
+            <button type="button" className={`tab-btn strategy-tab ${activeTab === 'strategy' ? 'active' : ''}`}
+              onClick={() => setActiveTab('strategy')}>盘中策略</button>
             <button
               type="button"
               className={`tab-btn ${activeTab === 'replay' ? 'active' : ''}`}
@@ -504,6 +507,7 @@ export function DetailView() {
         </header>
 
         <main className={`detail-body ${activeTab === 'settings' ? 'detail-body-settings' : ''}`}>
+          {activeTab === 'strategy' && <IntradayPanel market={market} onJump={handleJumpToChart} />}
           {activeTab === 'chart' && (
             <>
               <UpdateBanner

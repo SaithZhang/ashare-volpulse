@@ -176,3 +176,12 @@ IntradayMarketDesk 的 `/api/eastmoney` 依次尝试三个主机均失败并返�
 - 后续复盘在本机只读查询 `SELECT recorded_at, symbol, kind, details_json FROM fusion_review_events WHERE trade_date = ? ORDER BY id`。时间为 Unix 毫秒，按上海时区展示。闭合分钟取 `details_json.closed.minuteIndex`，与触发时刻分开。用 `details_json.ruleKey` 关联同日 `alert_events.rule_key` 看原始提醒。记录写入失败时盘中状态提示 `FUSION_REVIEW_WRITE_FAILED`。
 - 类型检查、354 项测试、SDK、构建、两种基线的 241 步回放通过。只读对照本地 28 个有记录日期的两套策略，改动前后信号和逐日持仓一致。隔离加载成品验证设置、手动登记、切换、改价、清除。已核验安装版签名、运行进程、HUD、旧库 7 张业务表逐行一致及加密文件相同。备份在本机 `~/Library/Application Support/ashare-volpulse-backups/20261229-before-fusion-review-63b04b6/`。
 - 下一步在交易时段检查首批真实记录、提醒与快照对应关系。午休期间未验证下午实际写入或声音。
+
+## 2026-12-29 盘中策略 P0 本地验收
+
+分支 `feat/intraday-strategy-p0-1229`，基线 `dev/strategy` 的 `4c9eba7`。目标是把本机已发生的做 T 提醒接入当日分时图、模拟明细和两种 HUD。保留原有策略、A/D 选择、手工操作与独立复盘。使用留存期内的 FUSION 告警和手工操作类型重建，按上海触发时间落图，提示价模拟毛盈亏，跨日增量按昨收计。股票和 ETF 数量在详情本地设置，应用时重算所有展示笔数。无券商或自动下单。
+
+- `npm run typecheck`、`npm test`（55 文件，364 项）、`npm run build` 通过。构建有大分块提示。
+- `node scripts/verify-intraday.mjs --frames` 在 macOS 以 SQLite 只读连接含 WAL 验证 12 月 29 日上午 120 帧，按分钟闭合价估值，输出索引、累计点数、整笔已实现、浮动、合计和当日增量。仅适用于留存数据完整、有提醒的上午，可另传日期。原始数据、截图和逐笔结果不入库。
+- `node scripts/verify-intraday.mjs --smoke` 通过独立 Electron 渲染检查，详情 780×520、标准 340×540、极简 320×212。将参数替换为 `--view` 可查看上午末帧策略和分时图。仅加载构建后的渲染器，使用临时用户目录与模拟 IPC，退出后清除预览设置。
+- 未部署、未推送，未验证 Windows 或正式程序实时通知。下一步由独立审查者核对逐帧结果和实际页面。

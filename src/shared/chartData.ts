@@ -557,8 +557,11 @@ export function buildEnergyChartDataset(params: {
     });
   }
 
-  const fusionSignals = market.status.mode === 'REPLAY' && market.watchlist.some((w) => w.symbol === symbol)
-    ? (params.fusionSignals ?? []).filter(
+  // 午休和盘后看板也使用 REPLAY 模式。交互回放仅消费显式传入、按进度截断的信号。
+  const source = market.intradayBook && !market.status.replay
+    ? market.intradayBook.signals : market.status.mode === 'REPLAY' ? params.fusionSignals : undefined;
+  const fusionSignals = market.watchlist.some((w) => w.symbol === symbol)
+    ? (source ?? []).filter(
         (signal) => signal.symbol === symbol && signal.tradeDate === displayDate
       )
     : [];

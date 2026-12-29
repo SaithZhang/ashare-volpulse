@@ -654,6 +654,8 @@ export class DashboardStateBuilder {
       watchlist,
       recentAlerts: [...this.recentAlerts],
       fusion,
+      intradayBook: ctx.displayTradeDate && !this.isStopped()
+        ? this.db.getIntradayBook(ctx.displayTradeDate, ctx.nowMs) : undefined,
     };
   }
 

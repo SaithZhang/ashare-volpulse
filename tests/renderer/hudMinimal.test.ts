@@ -1,3 +1,5 @@
+import { recordedSignal } from '../replay/recordedSignal';
+import { buildIntradayBook } from '../../src/shared/intradayTrades';
 import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -255,9 +257,10 @@ describe('HUD minimal mode', () => {
     expect(html).not.toContain('+ 管理');
     expect(html).not.toContain('老板键');
 
-    // 极简模式仅保留 1 个切回「标准」按钮，隐藏顶/音/静/详/×/刷新/设置/测急放
+    // 极简模式保留「盘中策略」和「标准」按钮，隐藏顶/音/静/详/×/刷新/设置/测急放
     const buttonCount = (html.match(/<button\b/g) ?? []).length;
-    expect(buttonCount).toBe(1);
+    expect(buttonCount).toBe(2);
+    expect(html).toContain('>盘中策略</button>');
     expect(html).toContain('>标准</button>');
     expect(html).not.toContain('>简</button>');
     expect(html).not.toContain('>顶</button>');
@@ -415,7 +418,7 @@ describe('HUD minimal mode', () => {
     expect(failedStdHtml).toContain('hud-tray-banner');
     expect(failedStdHtml).toContain('disabled=""');
 
-    // 托盘异常时极简模式仅显示紧凑提示条，不破坏“唯一标准按钮”约束
+    // 托盘异常时极简模式仅显示紧凑提示条，不破坏双按钮约束
     const unverifiedMinHtml = renderHud({
       shell: makeShellState('minimal', {
         state: 'unverified',
@@ -425,7 +428,7 @@ describe('HUD minimal mode', () => {
       }),
     });
     expect(unverifiedMinHtml).toContain('系统托盘未就绪');
-    expect((unverifiedMinHtml.match(/<button\b/g) ?? []).length).toBe(1);
+    expect((unverifiedMinHtml.match(/<button\b/g) ?? []).length).toBe(2);
   });
 
   it('renders volume-price quadrant badges in standard HUD, keeps MARKET_TOTAL and minimal HUD unchanged, and handles calendarDegraded/degraded/stale accurately', () => {
@@ -531,7 +534,7 @@ describe('HUD minimal mode', () => {
 
     const avgMin = renderHud({ shell: makeShellState('minimal'), market: avgMarket });
     expect(avgMin).toContain('较近 4 日同期');
-    expect((avgMin.match(/<button\b/g) ?? []).length).toBe(1);
+    expect((avgMin.match(/<button\b/g) ?? []).length).toBe(2);
 
     const fbMarket = makeMarketState();
     fbMarket.marketTotal.baselineMeta = {
@@ -591,5 +594,18 @@ describe('HUD minimal mode', () => {
       activeAlert: fbAlert,
     });
     expect(fbAlertStd).toContain('沪深两市 · 急缩 · 基线回退：上一交易日 (-3.80%/分 · 0.52x)');
+  });
+
+  it.each(['standard', 'minimal'] as const)('%s 保留盘中策略入口，反T买回后锁定带符号结果', mode => {
+    const open = recordedSignal({ action: 'SELL', tradeSide: 'REV', triggerPrice: 3 });
+    const close = { ...recordedSignal({ tradeSide: 'REV', triggerPrice: 2.97, entryPrice: 3 }),
+      id: 2, createdAt: open.createdAt + 1000 };
+    const market = makeMarketState({ watchlist: [makeStock(open.symbol, open.name, 3.03, 1)] });
+    const render = () => renderHud({ market, shell: makeShellState(mode) });
+    market.intradayBook = buildIntradayBook(open.tradeDate, open.createdAt, [open, close]);
+    expect(render()).toContain('反T持 -1.00%');
+    market.intradayBook = buildIntradayBook(open.tradeDate, close.createdAt, [open, close]);
+    expect(render()).toContain('反T已平 +1.00%');
+    expect(render()).toContain('>盘中策略</button>');
   });
 });
