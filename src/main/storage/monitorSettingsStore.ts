@@ -94,6 +94,8 @@ export function sanitizeMonitorConfig(
     src.fusionStrategy?.preset && src.fusionStrategy.preset !== baseFusion.preset
       ? {
           ...getFusionPresetConfig(src.fusionStrategy.preset),
+          stockStrategy: baseFusion.stockStrategy,
+          stockStrategySince: baseFusion.stockStrategySince,
           etfStrategy: baseFusion.etfStrategy,
           etfStrategySince: baseFusion.etfStrategySince,
           enabled: baseFusion.enabled,
@@ -181,6 +183,9 @@ export class MonitorSettingsStore {
     const current = this.load();
     const next = sanitizeMonitorConfig(patch, current);
     if (next.fusionStrategy) {
+      next.fusionStrategy.stockStrategySince =
+        next.fusionStrategy.stockStrategy !== current.fusionStrategy?.stockStrategy
+          ? Date.now() : current.fusionStrategy?.stockStrategySince;
       next.fusionStrategy.etfStrategySince =
         next.fusionStrategy.etfStrategy !== current.fusionStrategy?.etfStrategy
           ? Date.now() : current.fusionStrategy?.etfStrategySince;

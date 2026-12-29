@@ -24,7 +24,7 @@ import {
   type CustomProviderFormDraft,
 } from './settings/CustomProviderSection';
 import { DesktopShellSection } from './settings/DesktopShellSection';
-import { FusionStrategySection } from './settings/FusionStrategySection';
+import { FusionStrategySection, StockStrategySelector } from './settings/FusionStrategySection';
 import { IndexDisplaySection } from './settings/IndexDisplaySection';
 import {
   MonitorParamsSection,
@@ -521,6 +521,10 @@ export function SettingsPanel({
 
           {effectiveSubPage === 'thresholds' && (
             <>
+              <StockStrategySelector monitorConfig={effectiveConfig} savingMonitor={savingMonitor}
+                onApplyMonitorPatch={applyMonitorPatch} />
+              {monitorError && <span role="alert" className="badge-warn">{monitorError}</span>}
+              {monitorSavedTip && <span role="status" className="tone-flat">已保存设置</span>}
               <ThresholdRulesSection
                 monitorConfig={effectiveConfig}
                 savingMonitor={savingMonitor}

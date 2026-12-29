@@ -137,7 +137,7 @@ function createFakeHithink(params: {
 }
 
 describe('PollingScheduler', () => {
-  it('做 T 只用对齐的闭合分钟，单股或辅助指数滞后时不误开仓，恢复后仅提醒一次', () => {
+  it.each(['588000.SH', '603986.SH'])('%s 做 T 只用对齐的闭合分钟，切换策略或行情恢复后仅提醒一次', symbol => {
     const db = new AppDatabase(':memory:');
     const review = vi.spyOn(db, 'recordFusionReview');
     const store = createSchedulerMarketStore();
@@ -148,7 +148,10 @@ describe('PollingScheduler', () => {
       isStopped: () => false,
       onAlertTriggered: (event) => db.insertAlertEvent(event),
     });
-    const symbol = '588000.SH';
+    const etf = symbol === '588000.SH';
+    const original = etf ? 'A' : 'stock';
+    const switched = etf ? 'D' : 'stock-trail';
+    const strategy = etf ? { etfStrategy: switched } : { stockStrategy: switched };
     const tradeDate = '2026-11-24';
     const prevTradeDate = '2026-11-23';
     const now = shanghaiToTimestampMs(tradeDate, 10, 0, 15);
@@ -165,7 +168,7 @@ describe('PollingScheduler', () => {
       enabledCoreIndices: [],
       enabledOptionalIndices: [],
       watchlistItems: [{ symbol, name: '测试ETF', alertEnabled: false, sortOrder: 0, customThresholdsJson: null }],
-      fusionWatchlistItems: switchAt ? [{
+      fusionWatchlistItems: etf && switchAt ? [{
         symbol, name: '测试ETF', alertEnabled: false, sortOrder: 0,
         customThresholdsJson: JSON.stringify({ etfStrategy: 'D', etfStrategySince: switchAt }),
       }] : undefined,
@@ -203,7 +206,7 @@ describe('PollingScheduler', () => {
     for (const code of symbols) {
       if (code !== symbol) quote(code, now);
     }
-    expect(tick().status.degradedReasons).toContain('FUSION_NOT_ALIGNED_588000.SH');
+    expect(tick().status.degradedReasons).toContain('FUSION_NOT_ALIGNED_' + symbol);
     quote(symbol, now);
     quote('000852.SH', now - 60_000);
     expect(tick().status.degradedReasons).toContain('FUSION_MARKET_NOT_ALIGNED');
@@ -215,28 +218,32 @@ describe('PollingScheduler', () => {
     builder.updateAlertConfig({ enabled: true });
     // 在途切换不补报切换时刻及之前的已闭合分钟，早于收盘切换则可正常开仓。
     switchAt = now - 15_000;
+    if (!etf) builder.updateFusionStrategy({ stockStrategy: 'stock-trail', stockStrategySince: switchAt });
     expect(tick().fusion?.symbolStates[symbol].inPosition).toBe(false);
     switchAt -= 1;
-    expect(tick().fusion?.symbolStates[symbol]).toMatchObject({ inPosition: true, etfStrategy: 'D' });
+    if (!etf) builder.updateFusionStrategy({ stockStrategySince: switchAt });
+    expect(tick().fusion?.symbolStates[symbol]).toMatchObject({ inPosition: true, ...(etf ? strategy : {}) });
+    expect(db.getFusionPositions()[0].entryConfig).toMatchObject(strategy);
     switchAt = undefined;
+    if (!etf) builder.updateFusionStrategy({ stockStrategy: 'stock', stockStrategySince: now });
     expect(tick().recentAlerts.filter((e) => e.eventType === 'FUSION_BUY')).toHaveLength(1);
     // 辅助指数缺失不屏蔽本标的有效报价触发的硬止损。
     store.latestSnapshots.delete('000852.SH');
     quote(symbol, now, 0.97);
-    expect(tick().recentAlerts[0].fusionMeta).toMatchObject({ exitReason: 'STOP_LOSS', etfStrategy: 'D' });
+    expect(tick().recentAlerts[0].fusionMeta).toMatchObject({ exitReason: 'STOP_LOSS', ...strategy });
     expect(db.getFusionPositions()[0].status).toBe('CLOSED');
     const events = review.mock.calls.map(([event]) => event);
     expect(events.find((e) => e.kind === 'DECISION')?.details).toMatchObject({
-      strategy: 'A', expectedClosedIndex: 28, closed: { minuteIndex: 28, price: 1 },
+      strategy: original, expectedClosedIndex: 28, closed: { minuteIndex: 28, price: 1 },
     });
     expect(events.filter((e) => e.kind === 'SKIP').map((e) => e.details.reason)).toContain('切换前已收盘的分钟');
     const signals = events.filter((e) => e.kind === 'SIGNAL');
     expect(signals).toHaveLength(2);
     expect(signals[0].details).toMatchObject({
-      strategy: 'D', config: { etfStrategy: 'D' }, positionSide: 'FWD', signal: { isEntry: true },
+      strategy: switched, config: strategy, positionSide: 'FWD', signal: { isEntry: true, ...strategy },
     });
     expect(signals[1].details).toMatchObject({
-      strategy: 'D', nextStrategy: 'A', previousSide: 'FWD', positionSide: null,
+      strategy: switched, nextStrategy: original, previousSide: 'FWD', positionSide: null,
       quote: { price: 0.97 }, closed: { price: 1.005 }, signal: { exitReason: 'STOP_LOSS' },
     });
     expect(signals[1].dedupKey).not.toEqual(signals[0].dedupKey);

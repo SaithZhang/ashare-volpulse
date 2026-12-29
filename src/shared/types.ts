@@ -65,9 +65,12 @@ export type FusionExitReason =
   | 'REV_EOD_FORCE_T0';
 
 export type EtfStrategy = 'A' | 'D';
+export type StockStrategy = 'stock' | 'stock-trail';
 
 /** Fusion 做 T 策略全局配置（对齐 fusion_high_avg_ref.py 与 etf_dual_t_mutex.py） */
 export interface FusionStrategyConfig {
+  stockStrategy?: StockStrategy;
+  stockStrategySince?: number;
   etfStrategy?: EtfStrategy;
   etfStrategySince?: number;
   enabled: boolean;
@@ -132,6 +135,7 @@ export interface FusionStrategyConfig {
 
 /** Fusion 做 T 信号结构化元信息（序列化存入 alert_events.fusion_meta_json） */
 export interface FusionAlertMeta {
+  stockStrategy?: StockStrategy;
   etfStrategy?: EtfStrategy;
   action: 'BUY' | 'SELL';
   preset: FusionStrategyPreset;
@@ -177,7 +181,7 @@ export interface FusionTracking {
 
 /** fusion_positions 表记录（跨重启与隔夜 T+1 实盘单户互斥持仓状态跟踪） */
 export interface FusionPositionRow {
-  /** ETF 从开仓到退出沿用同一份参数，跟踪总开关仍按实时设置。 */
+  /** 从开仓到退出沿用同一份策略及参数，跟踪总开关仍按实时设置。 */
   entryConfig?: FusionStrategyConfig;
   tracking?: FusionTracking;
   symbol: string;
@@ -890,7 +894,7 @@ export type ReplayMonitorParams = Pick<
 export type ReplayTriggerReason = 'init' | 'load' | 'play' | 'seek' | 'step' | 'recompute';
 
 /** 仅在回放会话中生效。current 沿用自选分配及插件回放勾选，单选时只运行相应规则。 */
-export type ObservationStrategy = 'stock' | 'stock-trail' | EtfStrategy;
+export type ObservationStrategy = StockStrategy | EtfStrategy;
 export type ReplayNativeStrategy = 'current' | ObservationStrategy;
 export type ReplayStrategyChoice = ReplayNativeStrategy | 'recorded' | `plugin:${string}`;
 export type ComparisonChoice = Exclude<ReplayStrategyChoice, 'recorded'>;

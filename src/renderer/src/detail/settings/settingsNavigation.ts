@@ -17,7 +17,7 @@ export const SETTINGS_SUBPAGES: readonly SettingsSubPageMeta[] = [
   {
     id: 'thresholds',
     label: '阈值提醒',
-    desc: '两市成交额与指数价位',
+    desc: '做 T 主策略与量价阈值',
   },
   {
     id: 'desktop',

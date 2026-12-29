@@ -33,6 +33,7 @@ import {
 import {
   MARKET_TOTAL_COMPONENTS,
   MARKET_TOTAL_SYMBOL,
+  isExchangeFundSymbol,
   resolveDisplayedIndices,
   type CoreIndexSymbol,
   type ManagedDisplayIndexSymbol,
@@ -529,7 +530,9 @@ export class DashboardStateBuilder {
       const snap = symbolState.quote;
       const enabled = cfgItem ? parseWatchlistFusionEnabled(cfgItem) : false;
       const { etfStrategy, etfStrategySince } = parseEtfSelection(cfgItem);
-      const since = Math.max(etfStrategySince ?? 0, etfStrategy ? 0 : fusionConfig.etfStrategySince ?? 0);
+      const since = isExchangeFundSymbol(symbolState.symbol)
+        ? Math.max(etfStrategySince ?? 0, etfStrategy ? 0 : fusionConfig.etfStrategySince ?? 0)
+        : fusionConfig.stockStrategySince;
       const snapshotValid = isCurrent(snap);
       const bars = lastClosedIndex === null
         ? symbolState.todaySeries
@@ -610,7 +613,8 @@ export class DashboardStateBuilder {
         const saved = this.db.recordFusionReview({
           symbol, kind, tradeDate: ctx.displayTradeDate, recordedAt: ctx.nowMs, dedupKey,
           details: {
-            ...checks, strategy: config.etfStrategy, nextStrategy: state.nextEtfStrategy,
+            ...checks, strategy: config.etfStrategy ?? config.stockStrategy,
+            nextStrategy: state.nextEtfStrategy ?? fusionConfig.stockStrategy,
             preset: config.preset, config: event ? config : undefined,
             ruleKey: event?.ruleKey, signal: event?.fusionMeta,
             expectedClosedIndex: lastClosedIndex, closed: bar && {

@@ -16,6 +16,34 @@ export interface FusionStrategySectionProps {
   onApplyMonitorPatch: (patch: Partial<MonitorConfig>) => Promise<void>;
 }
 
+export function StockStrategySelector({
+  monitorConfig, savingMonitor, onApplyMonitorPatch,
+}: FusionStrategySectionProps) {
+  const cfg = monitorConfig?.fusionStrategy;
+  const selected = cfg?.stockStrategy ?? 'stock';
+  return <section className="panel-card">
+    <div className="setting-row">
+      <div>
+        <div className="setting-label">个股主提醒策略</div>
+        <div className="setting-desc">选中即保存。下一根收完的分钟线起，新开仓用所选策略，已在跟踪的按原策略退出。
+          <br/>A+#4249 只增加高点回落止盈，买点和其余卖出规则不变。ETF 与静默对照独立。
+        </div>
+      </div>
+      <div className="segmented-group" role="group" aria-label="个股主提醒策略" style={{ flexShrink: 0 }}>
+        {(['stock', 'stock-trail'] as const).map(choice =>
+          <button key={choice} type="button" disabled={savingMonitor || !cfg}
+            aria-pressed={selected === choice} className={selected === choice ? 'seg-btn active' : 'seg-btn'}
+            onClick={() => {
+              if (cfg && selected !== choice) void onApplyMonitorPatch({ fusionStrategy: { ...cfg, stockStrategy: choice } });
+            }}>{choice === 'stock' ? 'A 原版' : 'A+#4249'}</button>
+        )}
+      </div>
+    </div>
+    {monitorConfig && (!monitorConfig.alertsEnabled || !cfg?.enabled) &&
+      <span className="badge badge-warn">提醒暂停，请检查告警总开关和做 T 实时监控</span>}
+  </section>;
+}
+
 /** 设置页：ETF 双 T 互斥 & 个股纯正 T 实时策略与置顶弹窗配置 */
 export function FusionStrategySection({
   monitorConfig,
@@ -32,6 +60,7 @@ export function FusionStrategySection({
       patch.preset && patch.preset !== cfg.preset
         ? {
             ...getFusionPresetConfig(patch.preset),
+            stockStrategy: cfg.stockStrategy,
             etfStrategy: cfg.etfStrategy,
             enabled: cfg.enabled,
             popupWindowEnabled: cfg.popupWindowEnabled,

@@ -1363,11 +1363,19 @@ describe('ETF 按标的切换 A / D', () => {
   });
 });
 
-describe('个股静默观察 · 仅加入高点回落', () => {
-  function simulate(last: number, observe: boolean) {
-    const engine = new FusionStrategyEngine({ enabled: true }, observe ? 'stock-trail' : undefined);
+describe('个股主提醒 · 仅加入高点回落', () => {
+  function simulate(last: number, trail: boolean, switchAndRestart = false) {
+    let engine = new FusionStrategyEngine({ enabled: true, stockStrategy: trail ? 'stock-trail' : 'stock' });
     const events = [];
     for (let t = 29; t <= 50; t++) {
+      if (switchAndRestart && t === 36) {
+        engine.updateConfig({ stockStrategy: trail ? 'stock' : 'stock-trail' });
+        const positions = engine.getPositions();
+        expect(positions[0].entryConfig?.stockStrategy).toBe(trail ? 'stock-trail' : 'stock');
+        if (trail) expect(positions[0].tracking).toEqual({ peak: 1.04, peakAt: 35 });
+        engine = new FusionStrategyEngine(engine.getConfig());
+        engine.hydrate('2026-12-25', positions, []);
+      }
       const bars = buildEntrySignalBars(t);
       // 入场之前的高点不参与回撤。30 分钟创新高，35 分钟平高应重置计时。
       bars[12] = { ...bars[12], price: 1.08 };
@@ -1380,7 +1388,11 @@ describe('个股静默观察 · 仅加入高点回落', () => {
           price: bar.price, prevClose: 1, minuteIndex: t + 1, cumVolume: bar.cumVolume,
           cumTurnover: bar.cumTurnover, todayBars: bars }],
       });
-      events.push(...result.triggeredEvents.map(e => [t, e.eventType, e.fusionMeta?.exitReason]));
+      for (const e of result.triggeredEvents) {
+        expect(e.fusionMeta?.stockStrategy).toBe(trail ? 'stock-trail' : 'stock');
+        expect(getFusionSignalTitle(e.fusionMeta, e.eventType!)).toContain(trail ? 'A+#4249 ·' : 'A ·');
+        events.push([t, e.eventType, e.fusionMeta?.exitReason]);
+      }
     }
     return events;
   }
@@ -1391,5 +1403,26 @@ describe('个股静默观察 · 仅加入高点回落', () => {
     expect(simulate(1.025, true)).toEqual([buy]);
     expect(simulate(1.02, true)).toEqual([buy, [50, 'FUSION_SELL', 'TRAILING_DRAWDOWN']]);
     expect(simulate(0.97, true)).toEqual([buy, [50, 'FUSION_SELL', 'STOP_LOSS']]);
+  });
+
+  it('盘中双向切换及重启均不替换已开仓的退出规则', () => {
+    expect(simulate(1.02, true, true)).toEqual([[29, 'FUSION_BUY', null], [50, 'FUSION_SELL', 'TRAILING_DRAWDOWN']]);
+    expect(simulate(1.02, false, true)).toEqual([[29, 'FUSION_BUY', null]]);
+  });
+
+  it('旧仓按 A 保护。手动新开仓按当前策略，之后切换不重置该笔策略', () => {
+    const params = { symbol: '603986.SH', name: '测试股', tradeDate: '2026-12-25',
+      price: 1, minuteIndex: 30, nowMs: BASE_TS };
+    const engine = new FusionStrategyEngine({ enabled: true, stockStrategy: 'stock-trail', etfStrategy: 'D' });
+    const legacy = { ...engine.recordManualEntry(params), entryConfig: undefined };
+    engine.hydrate(params.tradeDate, [legacy], []);
+    expect(engine.getPositions()[0].entryConfig?.stockStrategy).toBe('stock');
+    engine.clearPosition(params.symbol, BASE_TS);
+    const entry = engine.recordManualEntry(params);
+    expect(entry.entryConfig?.stockStrategy).toBe('stock-trail');
+    expect(entry.entryConfig?.etfStrategy).toBeUndefined();
+    engine.updateConfig({ stockStrategy: 'stock' });
+    expect(engine.recordManualEntry({ ...params, price: 1.01 }).entryConfig?.stockStrategy).toBe('stock-trail');
+    expect(engine.recordManualEntry({ ...params, symbol: '588000.SH' }).entryConfig?.etfStrategy).toBe('D');
   });
 });

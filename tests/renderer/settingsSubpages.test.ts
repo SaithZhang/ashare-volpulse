@@ -181,6 +181,9 @@ describe('SettingsPanel subpages navigation, draft safety, and indicators', () =
 
     const thresholdsHtml = renderPanel({ activeSubPage: 'thresholds' });
     expect(thresholdsHtml).toContain('id="settings-panel-thresholds"');
+    expect(thresholdsHtml).toContain('aria-label="个股主提醒策略"');
+    expect(thresholdsHtml).toContain('A 原版</button>');
+    expect(thresholdsHtml).toContain('A+#4249</button>');
     expect(thresholdsHtml).toContain('两市累计成交额里程碑');
     expect(thresholdsHtml).toContain('两市全天预测成交额阈值');
     expect(thresholdsHtml).toContain('指数点位与涨跌幅提醒');

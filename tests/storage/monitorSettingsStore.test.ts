@@ -23,6 +23,22 @@ afterEach(() => {
 });
 
 describe('MonitorSettingsStore', () => {
+  it('个股切换独立于 ETF，保留总开关及策略预设，重启可读且切换时间由本机生成', () => {
+    const db = createMemoryDb();
+    const store = new MonitorSettingsStore(db);
+    const baseline = store.update({ fusionStrategy: { ...DEFAULT_FUSION_STRATEGY_CONFIG,
+      enabled: true, etfStrategy: 'D', popupWindowEnabled: false } }).fusionStrategy!;
+    const next = store.update({ fusionStrategy: { ...baseline, stockStrategy: 'stock-trail', stockStrategySince: 1 } }).fusionStrategy!;
+    expect(next.stockStrategySince).toBeGreaterThan(1);
+    expect(next.etfStrategySince).toBe(baseline.etfStrategySince);
+    expect(new MonitorSettingsStore(db).load().fusionStrategy).toEqual(next);
+    const preset = store.update({ fusionStrategy: { preset: 'same_freq' } as typeof next }).fusionStrategy!;
+    expect(preset).toMatchObject({ stockStrategy: 'stock-trail', stockStrategySince: next.stockStrategySince,
+      etfStrategy: 'D', enabled: true, popupWindowEnabled: false });
+    expect(store.update({ fusionStrategy: { ...preset, stockStrategy: 'stock' } }).fusionStrategy)
+      .toMatchObject({ stockStrategy: 'stock', etfStrategy: 'D', etfStrategySince: baseline.etfStrategySince });
+  });
+
   it('returns defaults when app_settings has no monitor.config', () => {
     const db = createMemoryDb();
     const store = new MonitorSettingsStore(db);

@@ -5,25 +5,26 @@ import { AppDatabase } from '../../src/main/storage/database';
 import { DEFAULT_MONITOR_CONFIG } from '../../src/main/storage/monitorSettingsStore';
 import { pairStrategyTrades, priceReplayTrade } from '../../src/shared/replayTrades';
 import { StrategyReplay } from '../../src/main/replay/strategyReplay';
+import { DEFAULT_FUSION_STRATEGY_CONFIG } from '../../src/core/fusionStrategyEngine';
 import { recordedSignal } from './recordedSignal';
 
 const symbol = '510300.SH';
 const dates = ['2026-11-24', '2026-11-25', '2026-11-26'];
 
-function seed(db: AppDatabase, day: number, price: (t: number) => number, missingAux = false) {
+function seed(db: AppDatabase, day: number, price: (t: number) => number, missingAux = false, target = symbol) {
   const tradeDate = dates[day];
-  const symbols = ['000001.SH', '399106.SZ', '000016.SH', '000852.SH', symbol];
+  const symbols = ['000001.SH', '399106.SZ', '000016.SH', '000852.SH', target];
   for (const sym of symbols) {
     if (missingAux && sym === '000016.SH') continue;
     let cumTurnover = 0;
     db.upsertIntradayBars(Array.from({ length: 240 }, (_, t) => {
-      const barTurnover = sym === symbol && day === 1
+      const barTurnover = sym === target && day === 1
         ? t < 20 ? 100 : t < 25 ? 50 : t < 30 ? 160 : 100
         : 100000000;
       cumTurnover += barTurnover;
       return {
         symbol: sym, tradeDate, minuteIndex: t, minuteStr: minuteIndexToLabel(t),
-        price: sym === symbol ? price(t) : 1, cumTurnover, cumVolume: cumTurnover,
+        price: sym === target ? price(t) : 1, cumTurnover, cumVolume: cumTurnover,
         barTurnover, source: 'tencent',
       };
     }));
@@ -43,6 +44,24 @@ describe('isolated strategy replay', () => {
     });
   });
   afterEach(() => { controller.dispose(); db.close(); });
+
+  it('按自选跟随个股主提醒，显式 A 与 A+#4249 始终独立，切换不写实盘账本', () => {
+    const stock = '603986.SH';
+    db.upsertWatchlistItem({ symbol: stock, name: '测试股', sortOrder: 1, alertEnabled: true, customThresholdsJson: null });
+    seed(db, 0, () => 1, false, stock);
+    seed(db, 1, t => t < 29 ? 1 : t === 29 ? 1.005 : t === 30 ? 1.04 : 1.02, false, stock);
+    const engine = new StrategyReplay(db);
+    const exits = (main: 'stock' | 'stock-trail', choice: 'current' | 'stock' | 'stock-trail') => {
+      engine.load(dates[1], { ...DEFAULT_FUSION_STRATEGY_CONFIG, stockStrategy: main, stockStrategySince: Date.now() }, choice);
+      return engine.visible(52).signals.filter(s => s.symbol === stock).map(s => s.fusionMeta.exitReason);
+    };
+    expect(exits('stock-trail', 'stock')).toEqual([null]);
+    expect(exits('stock-trail', 'current')).toEqual([null, 'TRAILING_DRAWDOWN']);
+    expect(exits('stock', 'stock-trail')).toEqual([null, 'TRAILING_DRAWDOWN']);
+    expect(exits('stock', 'current')).toEqual([null]);
+    expect(db.getAlertEvents()).toEqual([]);
+    expect(db.getFusionPositions()).toEqual([]);
+  });
 
   it('静默只读已闭合分钟，午休不前进，同一分钟补数可刷新，重选不影响主账本', () => {
     seed(db, 1, t => t < 29 ? 1 : t < 45 ? 0.995 : 1.005);

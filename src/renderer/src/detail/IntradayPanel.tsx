@@ -85,7 +85,8 @@ export function IntradayPanel({ market, onJump, silent }: {
       return <button key={entry.tradeDate + ':' + entry.id} className="intraday-grid" disabled={!available}
         title={available ? '查看当日分时及提示' : '标的已移出自选，分时不可用'} onClick={() => onJump(symbol)}>
         <span><b>{entry.name}</b><small>{symbol.slice(0, 6)} · {quantity}{etf ? '份' : '股'}</small></span>
-        <span>{meta.etfStrategy ?? (meta.strategyId === 'etf_dual_t_mutex' ? 'ETF双T' : meta.preset === 'same_freq' ? '同频' : '高均')} · {reverse ? '反T' : '正T'}
+        <span>{meta.etfStrategy ?? (meta.stockStrategy === 'stock-trail' ? 'A+#4249' : meta.stockStrategy === 'stock' ? 'A 原版'
+          : meta.strategyId === 'etf_dual_t_mutex' ? 'ETF双T' : meta.preset === 'same_freq' ? '同频' : '高均')} · {reverse ? '反T' : '正T'}
           <small>{carry && '跨日 '}{canceled ? '已中止' : exit ? '已平' : blocked ? '封板顺延' : '在持'}{edited && ' · 原价'}</small></span>
         {leg(entry, date)}
         {exit ? leg(exit, date) : <span>—</span>}

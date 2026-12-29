@@ -83,7 +83,12 @@ export class StrategyReplay {
       if (choice === 'current') return id !== null;
       return id === (choice === 'stock' || choice === 'stock-trail' ? 'fusion_high_avg_ref' : 'etf_dual_t_mutex');
     });
-    const config = new FusionStrategyEngine({ ...settings, enabled: true }).getConfig();
+    // 指定策略独立重演，只有“按自选设置”跟随主提醒。历史重演不受盘中切换时刻限制。
+    const config = new FusionStrategyEngine({
+      ...settings, enabled: true,
+      stockStrategy: choice === 'stock' || choice === 'stock-trail' ? choice : settings?.stockStrategy,
+      stockStrategySince: undefined,
+    }).getConfig();
     const key = JSON.stringify([choice, config, throughStep === undefined ? null : date,
       items.map((item) => [item.symbol, item.name, parseEtfSelection(item).etfStrategy])]);
     if (this.cacheKey !== key) this.invalidate();
@@ -137,7 +142,7 @@ export class StrategyReplay {
       warn('缺少上一交易日行情，无法建立基线');
       return result;
     }
-    const engine = new FusionStrategyEngine(config, choice === 'stock-trail' ? choice : undefined);
+    const engine = new FusionStrategyEngine(config);
     engine.hydrate(tradeDate, prior.positions, []);
     const series = (symbol: string) => {
       const prevClose = resolvePrevClose({ prevSeries: this.db.getIntradayBars(symbol, prev) });
@@ -219,9 +224,9 @@ export class StrategyReplay {
     }
     result.positions = engine.getPositions();
     // 收盘后不发新信号，但最后一根的峰值要带到下一交易日。
-    if (choice === 'stock-trail' && throughStep === 240) {
+    if (config.stockStrategy === 'stock-trail' && throughStep === 240) {
       for (const pos of result.positions) {
-        if (pos.status !== 'OPEN' || !pos.entryPrice) continue;
+        if (pos.status !== 'OPEN' || !pos.entryPrice || resolveFusionSymbolStrategy(pos.symbol) !== 'fusion_high_avg_ref') continue;
         const price = stocks.find(s => s.symbol === pos.symbol)?.byMinute.get(LAST_MINUTE_INDEX)?.price;
         if (price && price > 0) trackPeakDrawdown(pos.tracking ??= {}, pos.entryPrice, price,
           pos.holdTradingDays * 240 + LAST_MINUTE_INDEX);

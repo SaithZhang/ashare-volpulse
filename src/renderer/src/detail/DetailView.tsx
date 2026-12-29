@@ -557,6 +557,12 @@ export function DetailView() {
           {showObservation && !market?.status.replay && (
             <div className="observation-bar">
               <StrategyViewSwitch comparing={comparing} onChange={setComparing} disabled={!market}/>
+              {monitorConfig?.fusionStrategy && <button type="button" className="btn btn-sm"
+                title="前往设置切换个股主提醒，静默对照不受影响"
+                onClick={() => { setActiveSettingsSubPage('thresholds'); setActiveTab('settings'); }}>
+                个股主提醒 · {monitorConfig.fusionStrategy.stockStrategy === 'stock-trail' ? 'A+#4249' : 'A 原版'}
+                {(!monitorConfig.alertsEnabled || !monitorConfig.fusionStrategy.enabled) && '（已暂停）'} ›
+              </button>}
               {!market && <span>等待行情数据…</span>}
               {market && !compare && <ObservationBar market={market} symbol={activeTab === 'chart' ? selectedSymbol : undefined}
                 observation={observation} onSymbol={setSelectedSymbol} />}

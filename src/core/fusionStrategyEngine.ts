@@ -47,6 +47,7 @@ export type { FusionBarPoint, FusionMarketContext } from './fusionRuleTypes';
 
 /** 冠军默认配置（个股 fusion_high_avg_ref / ETF etf_dual_t_mutex 常开互斥） */
 export const DEFAULT_FUSION_STRATEGY_CONFIG: FusionStrategyConfig = {
+  stockStrategy: 'stock',
   etfStrategy: 'A',
   enabled: false,
   popupWindowEnabled: true,
@@ -208,7 +209,8 @@ export function getFusionSignalTitle(
   meta: FusionAlertMeta | null | undefined,
   eventType: AlertEventType
 ): string {
-  const prefix = meta?.etfStrategy ? meta.etfStrategy + ' · ' : '';
+  const label = meta?.etfStrategy ?? (meta?.stockStrategy === 'stock-trail' ? 'A+#4249' : meta?.stockStrategy ? 'A' : '');
+  const prefix = label ? label + ' · ' : '';
   if (meta?.tradeSide === 'REV') {
     const isRevOpen =
       typeof meta.isEntry === 'boolean' ? meta.isEntry : eventType === 'FUSION_SELL';
@@ -293,6 +295,9 @@ export function sanitizeFusionStrategyConfig(
       : base.overnightGate;
 
   return {
+    stockStrategy: src.stockStrategy === 'stock-trail' || src.stockStrategy === 'stock'
+      ? src.stockStrategy : base.stockStrategy ?? 'stock',
+    stockStrategySince: Number.isSafeInteger(src.stockStrategySince) ? src.stockStrategySince : base.stockStrategySince,
     etfStrategy: src.etfStrategy === 'D' || src.etfStrategy === 'A' ? src.etfStrategy : base.etfStrategy ?? 'A',
     etfStrategySince: Number.isSafeInteger(src.etfStrategySince) ? src.etfStrategySince : base.etfStrategySince,
     enabled: typeof src.enabled === 'boolean' ? src.enabled : base.enabled,
@@ -749,11 +754,7 @@ export class FusionStrategyEngine {
     { action: 'BUY' | 'SELL'; reason: string }
   >();
 
-  constructor(
-    config?: Partial<FusionStrategyConfig>,
-    // 仅隔离的分钟观察实例可选，不能经由实盘参数或设置打开。
-    private readonly observation?: 'stock-trail',
-  ) {
+  constructor(config?: Partial<FusionStrategyConfig>) {
     this.config = sanitizeFusionStrategyConfig(config, DEFAULT_FUSION_STRATEGY_CONFIG);
   }
 
@@ -766,6 +767,8 @@ export class FusionStrategyEngine {
       next?.preset && next.preset !== this.config.preset
         ? {
             ...getFusionPresetConfig(next.preset),
+            stockStrategy: this.config.stockStrategy,
+            stockStrategySince: this.config.stockStrategySince,
             etfStrategy: this.config.etfStrategy,
             etfStrategySince: this.config.etfStrategySince,
             enabled: this.config.enabled,
@@ -781,6 +784,10 @@ export class FusionStrategyEngine {
     const { enabled, popupWindowEnabled, etfReverseEnabled } = this.config;
     const base = choice === 'D' ? DEFAULT_FUSION_STRATEGY_CONFIG : this.config;
     return { ...base, enabled, popupWindowEnabled, etfReverseEnabled, etfStrategy: choice };
+  }
+
+  private stockConfig(choice = this.config.stockStrategy ?? 'stock'): FusionStrategyConfig {
+    return { ...this.config, stockStrategy: choice, etfStrategy: undefined, etfStrategySince: undefined };
   }
 
   /** 启动或切日水合持久化持仓与当日已发 ruleKey（防止重启重复触发） */
@@ -804,8 +811,9 @@ export class FusionStrategyEngine {
       const sym = row.symbol.trim().toUpperCase();
       const pos = structuredClone(row);
       pos.symbol = sym;
-      if (pos.status === 'OPEN' && isExchangeFundSymbol(sym)) {
-        pos.entryConfig ??= this.etfConfig('A');
+      if (pos.status === 'OPEN') {
+        // 旧库中的个股只能由原版开仓，升级时不能追溯启用回落止盈。
+        pos.entryConfig ??= isExchangeFundSymbol(sym) ? this.etfConfig('A') : this.stockConfig('stock');
       }
       this.positions.set(sym, pos);
     }
@@ -864,7 +872,9 @@ export class FusionStrategyEngine {
     const next: FusionPositionRow = {
       ...createEmptyPosition(sym, params.name, params.nowMs, params.tradeDate),
       status: 'OPEN',
-      ...(isEtf ? { entryConfig: this.etfConfig(params.etfStrategy) } : {}),
+      // 个股改价仍按原流程从手动登记时刻重新跟踪，保留这笔开仓选用的策略。
+      entryConfig: isEtf ? this.etfConfig(params.etfStrategy)
+        : existing?.status === 'OPEN' ? existing.entryConfig : this.stockConfig(),
       side: resolvedSide,
       availShares: resolvedSide === 'REV' ? 0 : 1,
       frozenShares: resolvedSide === 'FWD' && isEtf ? 1 : 0,
@@ -952,8 +962,9 @@ export class FusionStrategyEngine {
       const strategyId = resolveFusionSymbolStrategy(sym);
       const isEtf = strategyId === 'etf_dual_t_mutex';
       let pos = this.positions.get(sym);
-      const selected = isEtf ? this.etfConfig(symInput.etfStrategy) : { ...live, etfStrategy: undefined };
-      const cfg = isEtf && pos?.status === 'OPEN' ? pos.entryConfig! : selected;
+      const selected = isEtf ? this.etfConfig(symInput.etfStrategy) : this.stockConfig();
+      const cfg = pos?.status === 'OPEN' ? pos.entryConfig! : selected;
+      const strategyMeta = isEtf ? { etfStrategy: cfg.etfStrategy } : { stockStrategy: cfg.stockStrategy };
       let posChanged = false;
 
       if (pos && input.tradeDate) {
@@ -1048,7 +1059,7 @@ export class FusionStrategyEngine {
           : !symInput.snapshotValid || !(symInput.price && symInput.price > 0) ? '标的快照缺失或未对齐'
           : !closedBar ? (symInput.minuteIndex === 0 ? '首分钟尚未闭合' : '缺少已闭合分钟')
           : !isOpen && input.entryDataReady === false ? '大盘或辅助指数未对齐'
-          : !isOpen && isEtf && symInput.entryAfterSwitchReady === false ? '切换前已收盘的分钟'
+          : !isOpen && symInput.entryAfterSwitchReady === false ? '切换前已收盘的分钟'
           : null;
         if (skipped) decisions[sym] = { ...decision(skipped), skipped: true };
       }
@@ -1078,7 +1089,7 @@ export class FusionStrategyEngine {
         pos.name = symInput.name;
 
         const isNewClosedMinute =
-          (isOpen || (input.entryDataReady !== false && (!isEtf || symInput.entryAfterSwitchReady !== false))) &&
+          (isOpen || (input.entryDataReady !== false && symInput.entryAfterSwitchReady !== false)) &&
           closedBar !== null &&
           (pos.lastEvalDate !== tradeDate || pos.lastEvalMinuteIndex !== closedBar.minuteIndex);
 
@@ -1115,7 +1126,7 @@ export class FusionStrategyEngine {
               this.triggeredRuleKeys.add(ruleKey);
               const slPrice = roundHalfUp(livePrice * (1 + cfg.stopLoss), decimals);
               pos.status = 'OPEN';
-              if (isEtf) pos.entryConfig = { ...cfg };
+              pos.entryConfig = { ...cfg };
               pos.side = 'FWD';
               pos.availShares = isEtf ? pos.availShares : 1;
               pos.frozenShares = isEtf ? pos.frozenShares + 1 : 0;
@@ -1125,7 +1136,7 @@ export class FusionStrategyEngine {
               pos.entryPrice = livePrice;
               pos.holdTradingDays = 0;
               Object.assign(pos, fusionEntryState('FWD', symInput.todayBars, closedBar, closedVwap, livePrice));
-              if (!isEtf && this.observation === 'stock-trail') {
+              if (!isEtf && cfg.stockStrategy === 'stock-trail') {
                 pos.tracking = { peak: livePrice, peakAt: tClosed };
               }
               pos.pendingExitReason = null;
@@ -1139,7 +1150,7 @@ export class FusionStrategyEngine {
 
               const meta: FusionAlertMeta = {
                 action: 'BUY',
-                ...(isEtf ? { etfStrategy: cfg.etfStrategy } : {}),
+                ...strategyMeta,
                 preset: cfg.preset,
                 strategyId,
                 tradeSide: 'FWD',
@@ -1213,7 +1224,7 @@ export class FusionStrategyEngine {
 
               const meta: FusionAlertMeta = {
                 action: 'SELL',
-                ...(isEtf ? { etfStrategy: cfg.etfStrategy } : {}),
+                ...strategyMeta,
                 preset: cfg.preset,
                 strategyId: 'etf_dual_t_mutex',
                 tradeSide: 'REV',
@@ -1276,7 +1287,7 @@ export class FusionStrategyEngine {
             });
             Object.assign(pos, minute.state);
             exitReason ??= minute.exitReason;
-            if (!isEtf && !rev && this.observation === 'stock-trail' && !exitReason &&
+            if (!isEtf && !rev && cfg.stockStrategy === 'stock-trail' && !exitReason &&
               trackPeakDrawdown(pos.tracking ??= {}, entryP, closedBar.price,
                 pos.holdTradingDays * 240 + closedBar.minuteIndex)) {
               exitReason = 'TRAILING_DRAWDOWN';
@@ -1302,7 +1313,7 @@ export class FusionStrategyEngine {
                 this.triggeredRuleKeys.add(blockedKey);
                 const meta: FusionAlertMeta = {
                   action: 'SELL',
-                  ...(isEtf ? { etfStrategy: cfg.etfStrategy } : {}),
+                  ...strategyMeta,
                   preset: cfg.preset,
                   strategyId,
                   tradeSide: 'FWD',
@@ -1355,7 +1366,7 @@ export class FusionStrategyEngine {
                 const nextFrozen = isEtf ? pos.frozenShares : 0;
                 const meta: FusionAlertMeta = {
                   action: 'SELL',
-                  ...(isEtf ? { etfStrategy: cfg.etfStrategy } : {}),
+                  ...strategyMeta,
                   preset: cfg.preset,
                   strategyId,
                   tradeSide: 'FWD',
@@ -1418,7 +1429,7 @@ export class FusionStrategyEngine {
                 this.triggeredRuleKeys.add(blockedKey);
                 const meta: FusionAlertMeta = {
                   action: 'BUY',
-                  ...(isEtf ? { etfStrategy: cfg.etfStrategy } : {}),
+                  ...strategyMeta,
                   preset: cfg.preset,
                   strategyId: 'etf_dual_t_mutex',
                   tradeSide: 'REV',
@@ -1472,7 +1483,7 @@ export class FusionStrategyEngine {
                 const nextFrozen = pos.frozenShares + 1;
                 const meta: FusionAlertMeta = {
                   action: 'BUY',
-                  ...(isEtf ? { etfStrategy: cfg.etfStrategy } : {}),
+                  ...strategyMeta,
                   preset: cfg.preset,
                   strategyId: 'etf_dual_t_mutex',
                   tradeSide: 'REV',
