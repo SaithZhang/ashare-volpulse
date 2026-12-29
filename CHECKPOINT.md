@@ -166,3 +166,13 @@ IntradayMarketDesk 的 `/api/eastmoney` 依次尝试三个主机均失败并返�
 
 - 两个分支均通过类型检查和构建，修复分支 341 项测试、个人开发分支 351 项测试通过。用隔离目录在本机运行 `npm run dev` 和 `npm run preview`，HUD 可见，启动与设置查询均返回加密不可用，未观察到钥匙串弹窗。测试密文保持不变。
 - 未重置系统钥匙串，未替换已安装应用，未验证 Windows 实机。下次更新 Electron 时复验上述两种启动方式。
+
+## 2026-12-29 盘中做 T 自动记录
+
+本地 `dev/strategy` 已快进到 `feat/fusion-review-log` 的 `63b04b6`。个人 Mac 在午休期间更新，未改 Windows 及分发分支，未推送。目标是还原当时能看到的判断依据。无需增加行情请求或记录每个轮询快照。
+
+- 现有 SQLite 增加 `fusion_review_events`，按交易日滚动保留 30 日。已开启做 T 的自选标的在连续交易时段记实际判断 `DECISION`、数据缺口或切换等待 `SKIP`、提醒信号 `SIGNAL`。同一分钟若先缺数据后恢复，分别留存。信号按 ruleKey 去重，保留当时参数和已闭合分钟、即时快照、大盘条件、触发方向及原因。普通开仓检查保留正反方向各自首个未通过的条件，持仓保存跟踪进度。
+- `SETTINGS`、`SELECTION`、`MANUAL_ENTRY`、`EDIT_PRICE`、`CLEAR` 记录实际设置或跟踪操作的前后值。清除不代表成交。未接券商成交、投递确认或逐秒行情存档。只记选中策略，回放不写本表。升级前的判断无从补录，不用后算结果替代。
+- 后续复盘在本机只读查询 `SELECT recorded_at, symbol, kind, details_json FROM fusion_review_events WHERE trade_date = ? ORDER BY id`。时间为 Unix 毫秒，按上海时区展示。闭合分钟取 `details_json.closed.minuteIndex`，与触发时刻分开。用 `details_json.ruleKey` 关联同日 `alert_events.rule_key` 看原始提醒。记录写入失败时盘中状态提示 `FUSION_REVIEW_WRITE_FAILED`。
+- 类型检查、354 项测试、SDK、构建、两种基线的 241 步回放通过。只读对照本地 28 个有记录日期的两套策略，改动前后信号和逐日持仓一致。隔离加载成品验证设置、手动登记、切换、改价、清除。已核验安装版签名、运行进程、HUD、旧库 7 张业务表逐行一致及加密文件相同。备份在本机 `~/Library/Application Support/ashare-volpulse-backups/20261229-before-fusion-review-63b04b6/`。
+- 下一步在交易时段检查首批真实记录、提醒与快照对应关系。午休期间未验证下午实际写入或声音。
