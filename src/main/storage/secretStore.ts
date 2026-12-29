@@ -358,6 +358,9 @@ export class SecretStore {
    * 清除软件内加密存储的 API Key。清除后将自动按优先级回落至环境变量或 credentials.env。
    */
   clearStoredApiKey(): void {
+    if (!this.safeStorage) {
+      throw new Error('OS safeStorage encryption is not available.');
+    }
     if (fs.existsSync(this.encryptedFilePath)) {
       fs.unlinkSync(this.encryptedFilePath);
     }

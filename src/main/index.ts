@@ -1,3 +1,4 @@
+import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { app, ipcMain, safeStorage, shell } from 'electron';
 import { getShanghaiParts } from '../core/tradingClock';
@@ -66,6 +67,14 @@ if (process.platform === 'win32') {
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 const isDevMode = !app.isPackaged;
+const isMacDev = isDevMode && process.platform === 'darwin';
+if (isMacDev) {
+  // 开发版 Electron 启动时不访问登录钥匙串。隔离 Chromium 的 Cookie 和缓存，保留原行情库路径。
+  app.commandLine.appendSwitch('use-mock-keychain');
+  const sessionDir = path.join(app.getPath('userData'), 'dev-session');
+  mkdirSync(sessionDir, { recursive: true });
+  app.setPath('sessionData', sessionDir);
+}
 const singleInstanceLock = app.requestSingleInstanceLock();
 const runtime = createMainRuntimeContainer(isDevMode);
 
@@ -103,7 +112,8 @@ async function initServices(): Promise<void> {
 
   const secretStore = new SecretStore({
     encryptedFilePath: encryptedKeyPath,
-    safeStorage,
+    // 测试钥匙串不能保护真实凭据，开发时仅使用环境变量或 credentials.env。
+    safeStorage: isMacDev ? undefined : safeStorage,
   });
   await secretStore.initialize();
   runtime.secretStore = secretStore;
