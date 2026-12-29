@@ -4,8 +4,8 @@ import { formatClockTime, formatPrice } from '../utils/format';
 
 export type Pair = [ComparisonChoice, ComparisonChoice];
 export type Selection = { stock: Pair; etf: Pair };
-export const defaults: Selection = { stock: ['stock', 'stock-trail'], etf: ['A', 'D'] };
-const names = { stock: '原版', 'stock-trail': '加止盈', A: '策略 A', D: '策略 D', current: '按自选' };
+export const defaults: Selection = { stock: ['stock', 'stock-trail'], etf: ['D', 'A'] };
+const names = { stock: 'A 原版', 'stock-trail': 'A+#4249', A: '策略 A', D: '策略 D', current: '按自选' };
 
 export function choiceName(choice: ComparisonChoice, data?: StrategyComparison) {
   return names[choice as ReplayNativeStrategy] ??

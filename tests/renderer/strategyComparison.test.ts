@@ -16,6 +16,14 @@ const data: StrategyComparison = {
 };
 
 describe('多策略对照', () => {
+  it('盘中和复盘默认保留实际提醒列，个股依次对照 A 与 A+#4249，ETF 依次对照 D 与 A', () => {
+    const stock = { ...item, symbol: '002463.SZ' };
+    expect(comparisonRow(stock, defaults, data, []).lanes.map(l => l.name))
+      .toEqual(['实际提醒', 'A 原版', 'A+#4249']);
+    expect(comparisonRow(item, defaults, data, []).lanes.map(l => l.name))
+      .toEqual(['实际提醒', '策略 D', '策略 A']);
+  });
+
   it('按标的类型独立选取，选中另一列会交换，存储异常不接受重复、跨类型或实际提醒', () => {
     expect(replaceChoice(defaults.stock, 0, 'stock-trail')).toEqual(['stock-trail', 'stock']);
     expect(validPair(['D', 'plugin:test'], 'etf')).toBe(true);
@@ -27,7 +35,7 @@ describe('多策略对照', () => {
   it('截断未来信号、跳过封板，分歧只比较模拟列，价差保留负号', () => {
     const blocked = { ...fast, fusionMeta: { ...fast.fusionMeta, limitBlocked: true } };
     const row = comparisonRow(item, defaults, data, [sell, blocked, buy]);
-    expect(row.lanes.map(l => l.points.map(p => p.side))).toEqual([['B'], ['B'], ['B', 'S']]);
+    expect(row.lanes.map(l => l.points.map(p => p.side))).toEqual([['B'], ['B', 'S'], ['B']]);
     expect(row.difference).toBe(true);
     const later = comparisonRow(item, defaults, { ...data, step: 130 }, [buy]);
     expect(later.difference).toBe(false);
@@ -44,7 +52,8 @@ describe('多策略对照', () => {
     }};
     const before = comparisonRow(item, defaults, { ...d, step: 120 }, []);
     expect(before.difference).toBe(true);
-    expect(before.lanes[1].points).toHaveLength(0);
+    expect(before.lanes[2].carry).toBe(-1);
+    expect(before.lanes[2].points).toHaveLength(0);
     expect(comparisonRow(item, defaults, d, []).difference).toBe(false);
   });
 });
