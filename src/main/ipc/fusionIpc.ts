@@ -42,7 +42,7 @@ export function registerFusionIpcHandlers(ctx: MainIpcContext): void {
         return rows;
       }
       if (!runtime.database) return [];
-      runtime.database.deleteFusionPosition(normalized);
+      runtime.database.saveManualFusionPosition(normalized, null, Date.now());
       return runtime.database.getFusionPositions();
     }
   );
@@ -77,11 +77,11 @@ export function registerFusionIpcHandlers(ctx: MainIpcContext): void {
       const item = runtime.database.getWatchlist().find((w) => w.symbol.toUpperCase() === normalized);
       const engine = new FusionStrategyEngine(runtime.monitorSettingsStore?.load().fusionStrategy);
       engine.hydrate(tradeDate, runtime.database.getFusionPositions(), []);
-      runtime.database.upsertFusionPosition(engine.recordManualEntry({
+      runtime.database.saveManualFusionPosition(normalized, engine.recordManualEntry({
         symbol: normalized, name: item?.name ?? normalized, side: resolvedSide,
         tradeDate, minuteIndex: timestampToMinuteIndex(nowMs), price, nowMs,
         etfStrategy: parseEtfSelection(item).etfStrategy,
-      }));
+      }), nowMs);
       return runtime.database.getFusionPositions();
     }
   );

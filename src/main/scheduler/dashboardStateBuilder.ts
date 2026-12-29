@@ -203,7 +203,7 @@ export class DashboardStateBuilder {
   clearFusionPosition(symbol: string, nowMs: number): FusionPositionRow {
     const next = this.fusionEngine.clearPosition(symbol, nowMs);
     if (!this.isStopped()) {
-      this.db.upsertFusionPosition(next);
+      this.db.saveManualFusionPosition(next.symbol, next, nowMs);
     }
     return next;
   }
@@ -230,7 +230,7 @@ export class DashboardStateBuilder {
       nowMs: params.nowMs,
     });
     if (!this.isStopped()) {
-      this.db.upsertFusionPosition(next);
+      this.db.saveManualFusionPosition(next.symbol, next, params.nowMs);
     }
     return next;
   }
@@ -541,7 +541,10 @@ export class DashboardStateBuilder {
       };
     });
 
+    const captureReview = continuous && fusionEnabled && !this.isStopped() &&
+      (ctx.phase === 'MORNING_SESSION' || ctx.phase === 'AFTERNOON_SESSION');
     const fusionResult = this.fusionEngine.evaluate({
+      captureReview,
       mode: ctx.mode,
       phase: ctx.phase,
       tradeDate: ctx.displayTradeDate,
@@ -574,6 +577,54 @@ export class DashboardStateBuilder {
       positions: this.fusionEngine.getPositions(),
       symbolStates: fusionResult.symbolStates,
     };
+
+    if (captureReview && ctx.displayTradeDate) {
+      for (const input of fusionSymbols) {
+        const symbol = input.symbol;
+        const decision = fusionResult.decisions[symbol];
+        if (!decision) continue;
+        const event = fusionResult.triggeredEvents.find((e) => e.symbol === symbol);
+        const state = fusion.symbolStates[symbol];
+        const pos = fusion.positions.find((p) => p.symbol === symbol);
+        const quote = this.store.latestSnapshots.get(symbol);
+        const bar = input.todayBars.at(-1);
+        const { config, ...checks } = decision;
+        const kind = event ? 'SIGNAL' : decision.skipped ? 'SKIP' : 'DECISION';
+        // 同一分钟可先因数据缺口跳过，恢复后再判断；快照止损与开板补发按原信号去重。
+        const dedupKey = event?.ruleKey ?? [kind, lastClosedIndex, decision.skipped ? decision.reason : ''].join('/');
+        const saved = this.db.recordFusionReview({
+          symbol, kind, tradeDate: ctx.displayTradeDate, recordedAt: ctx.nowMs, dedupKey,
+          details: {
+            ...checks, strategy: config.etfStrategy, nextStrategy: state.nextEtfStrategy,
+            preset: config.preset, config: event ? config : undefined,
+            ruleKey: event?.ruleKey, signal: event?.fusionMeta,
+            expectedClosedIndex: lastClosedIndex, closed: bar && {
+              minuteIndex: bar.minuteIndex, price: bar.price, cumVolume: bar.cumVolume,
+              cumTurnover: bar.cumTurnover, barTurnover: bar.barTurnover,
+            },
+            quote: quote && {
+              timestampMs: quote.timestampMs, source: quote.source, price: quote.price,
+              prevClose: quote.prevClose, vwap: state.vwap,
+            },
+            snapshotValid: input.snapshotValid, stale, entryDataReady,
+            market: marketContext, positionSide: state.positionSide, entryPrice: state.entryPrice,
+            stopLossPrice: state.stopLossPrice, availShares: state.availShares, frozenShares: state.frozenShares,
+            entries: pos?.entriesTodayCount, reverseEntries: pos?.revEntriesTodayCount,
+            pendingExit: state.pendingExitReason,
+            tracking: pos?.status === 'OPEN' ? {
+              entryDate: pos.entryDate, entryMinuteIndex: pos.entryMinuteIndex,
+              aboveVwapCount: pos.aboveVwapCount, belowVwapCount: pos.belowVwapCount,
+              refHigh: pos.refHigh, refLow: pos.refLow,
+              surgeStart: pos.surgeStartMinuteIndex, retestStart: pos.retestStartMinuteIndex,
+              ...pos.tracking,
+            } : undefined,
+          },
+        });
+        if (!saved && !degradedReasons.includes('FUSION_REVIEW_WRITE_FAILED')) {
+          degradedReasons.push('FUSION_REVIEW_WRITE_FAILED');
+        }
+      }
+    }
 
     const status: CollectorStatus = {
       mode: ctx.mode,

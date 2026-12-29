@@ -186,6 +186,16 @@ export class MonitorSettingsStore {
           ? Date.now() : current.fusionStrategy?.etfStrategySince;
     }
     this.db.setSetting(SETTING_MONITOR_CONFIG, next);
+    const pick = (config: MonitorConfig) => ({
+      alertsEnabled: config.alertsEnabled, fusionStrategy: config.fusionStrategy,
+    });
+    const before = pick(current);
+    const after = pick(next);
+    if (JSON.stringify(before) !== JSON.stringify(after)) {
+      this.db.recordFusionReview({
+        kind: 'SETTINGS', symbol: '*', recordedAt: Date.now(), details: { before, after },
+      });
+    }
     return next;
   }
 }

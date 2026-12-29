@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { getShanghaiParts, timestampToMinuteIndex } from '../../core/tradingClock';
 import { MonitorSettingsStore } from './monitorSettingsStore';
 import { DEFAULT_RETENTION_TRADING_DAYS, isExchangeFundSymbol } from '../../shared/constants';
 import type {
@@ -117,6 +118,19 @@ export class AppDatabase {
       CREATE TABLE IF NOT EXISTS app_settings (
         key TEXT PRIMARY KEY,
         value_json TEXT NOT NULL
+      );
+
+      -- 盘中观察与手动操作按发生顺序追加，不混入告警、持仓和回放。
+      CREATE TABLE IF NOT EXISTS fusion_review_events (
+        id INTEGER PRIMARY KEY,
+        trade_date TEXT NOT NULL,
+        symbol TEXT NOT NULL,
+        minute_index INTEGER,
+        recorded_at INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        dedup_key TEXT,
+        details_json TEXT NOT NULL,
+        UNIQUE (trade_date, symbol, dedup_key)
       );
 
       CREATE TABLE IF NOT EXISTS fusion_positions (
@@ -812,6 +826,50 @@ export class AppDatabase {
   // 5b. fusion_positions（Fusion 做 T 实盘持仓与日内状态跟踪）
   // ---------------------------------------------------------------------------
 
+  /** 仅存业务白名单字段。写入失败不能中断行情或阻止正常告警。 */
+  recordFusionReview(event: {
+    kind: 'DECISION' | 'SKIP' | 'SIGNAL' | 'SETTINGS' | 'SELECTION' | 'MANUAL_ENTRY' | 'EDIT_PRICE' | 'CLEAR';
+    symbol: string;
+    details: Record<string, unknown>;
+    recordedAt: number;
+    tradeDate?: string;
+    dedupKey?: string;
+  }): boolean {
+    try {
+      this.db.prepare(
+        `INSERT INTO fusion_review_events
+          (trade_date, symbol, minute_index, recorded_at, kind, dedup_key, details_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(trade_date, symbol, dedup_key) DO NOTHING`
+      ).run(
+        event.tradeDate ?? getShanghaiParts(event.recordedAt).dateStr,
+        event.symbol, timestampToMinuteIndex(event.recordedAt), event.recordedAt,
+        event.kind, event.dedupKey ?? null, JSON.stringify(event.details)
+      );
+      return true;
+    } catch {
+      console.warn('[fusion] 本地复盘记录未写入');
+      return false;
+    }
+  }
+
+  /** 保存手工操作的前后状态。清除仅表示终止跟踪，不推定用户成交。 */
+  saveManualFusionPosition(symbol: string, next: FusionPositionRow | null, recordedAt: number): void {
+    const previous = this.getFusionPositions().find((p) => p.symbol === symbol);
+    if (next) this.upsertFusionPosition(next);
+    else this.deleteFusionPosition(symbol);
+    const snapshot = (row: FusionPositionRow | null | undefined) => row && ({
+      status: row.status, side: row.side, entryDate: row.entryDate, entryMinuteIndex: row.entryMinuteIndex,
+      price: row.entryPrice, config: row.entryConfig, pendingExit: row.pendingExitReason,
+      availShares: row.availShares, frozenShares: row.frozenShares,
+      entries: row.entriesTodayCount, reverseEntries: row.revEntriesTodayCount,
+    });
+    this.recordFusionReview({
+      kind: next?.status !== 'OPEN' ? 'CLEAR' : previous?.status === 'OPEN' ? 'EDIT_PRICE' : 'MANUAL_ENTRY',
+      symbol, recordedAt, details: { before: snapshot(previous) ?? null, after: snapshot(next) },
+    });
+  }
+
   getFusionPositions(): FusionPositionRow[] {
     const rows = this.db
       .prepare(
@@ -1138,6 +1196,7 @@ export class AppDatabase {
       const auctionRes = this.db
         .prepare('DELETE FROM auction_snapshots WHERE trade_date < ?')
         .run(cutoffDate);
+      this.db.prepare('DELETE FROM fusion_review_events WHERE trade_date < ?').run(cutoffDate);
       const alertRes = this.db
         .prepare('DELETE FROM alert_events WHERE trade_date < ?')
         .run(cutoffDate);

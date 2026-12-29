@@ -1110,6 +1110,31 @@ describe('ETF 按标的切换 A / D', () => {
     return makeBars(Array(t + 1).fill(100), () => price);
   }
 
+  it('复盘按实际参数记录贴线拦截与跳过原因，重复轮询不新建判断，回放与午休不采集', () => {
+    const engine = new FusionStrategyEngine({ enabled: true });
+    const bars = buildEntrySignalBars().map((bar) =>
+      bar.minuteIndex >= 26 && bar.minuteIndex < 29 ? { ...bar, price: 1.004 } : bar);
+    const input = { ...batch, captureReview: true, symbols: [frame(bars, 'A')] };
+    expect(engine.evaluate({ ...input, mode: 'REPLAY' }).decisions).toEqual({});
+    expect(engine.evaluate({ ...input, phase: 'LUNCH_BREAK' }).decisions).toEqual({});
+    expect(engine.evaluate({ ...input, globalStale: true }).decisions[symbol]).toMatchObject({
+      skipped: true, reason: '行情陈旧',
+    });
+    expect(engine.evaluate(input).decisions[symbol]).toMatchObject({
+      config: { etfStrategy: 'A' }, forward: '近三分钟未贴线', closedVwap: 1,
+    });
+    expect(engine.evaluate(input).decisions).toEqual({});
+    const withLog = new FusionStrategyEngine({ enabled: true });
+    const plain = new FusionStrategyEngine({ enabled: true });
+    const next = { ...input, symbols: [frame(bars, 'D')] };
+    const live = withLog.evaluate(next);
+    const baseline = plain.evaluate({ ...next, captureReview: false });
+    expect(live.triggeredEvents).toEqual(baseline.triggeredEvents);
+    expect(live.changedPositions).toEqual(baseline.changedPositions);
+    expect(live.decisions[symbol].config.etfStrategy).toBe('D');
+    expect(baseline.decisions).toEqual({});
+  });
+
   it.each(['FWD', 'REV'] as const)('%s 同帧仅 D 免贴线，个股及显式 A 忽略 D 默认', (side) => {
     const engine = new FusionStrategyEngine({ enabled: true, etfStrategy: 'D' });
     const rev = side === 'REV';

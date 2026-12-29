@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { minuteIndexToLabel } from '../../src/core/tradingClock';
 import { InteractiveReplayController } from '../../src/main/replay';
 import { AppDatabase } from '../../src/main/storage/database';
@@ -46,6 +46,7 @@ describe('isolated strategy replay', () => {
   it('recomputes from completed minutes regardless of recorded actions, with no future or live writes', () => {
     seed(db, 1, (t) => t < 29 ? 1 : t < 45 ? 0.995 : 1.005);
     db.insertAlertEvent(recordedSignal());
+    const review = vi.spyOn(db, 'recordFusionReview');
     const before = db.getAlertEvents();
     const day = controller.loadDate(dates[1]);
     expect(day.recordedFusionSignals).toHaveLength(1);
@@ -61,6 +62,7 @@ describe('isolated strategy replay', () => {
     expect(controller.step(1).strategyReplay).toEqual(day.strategyReplay);
     expect(controller.seek(31).strategyReplay).toEqual(opened.strategyReplay);
     expect(db.getAlertEvents()).toEqual(before);
+    expect(review).not.toHaveBeenCalled();
     expect(db.getFusionPositions()).toEqual([]);
   });
 

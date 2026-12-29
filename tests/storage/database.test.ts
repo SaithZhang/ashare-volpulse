@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FusionStrategyEngine, FUSION_SAME_FREQ_CONFIG } from '../../src/core/fusionStrategyEngine';
+import { WatchlistService } from '../../src/main/storage/watchlistService';
 import { MonitorSettingsStore } from '../../src/main/storage/monitorSettingsStore';
 import { AppDatabase } from '../../src/main/storage/database';
 import type { TradingDayRow } from '../../src/shared/types';
@@ -32,6 +33,69 @@ afterEach(() => {
 });
 
 describe('AppDatabase', () => {
+  it('复盘记录保留逐次操作与原仓归属，清除不产生平仓信号', () => {
+    const file = createTempDbPath();
+    const db = new AppDatabase(file);
+    const list = new WatchlistService(db);
+    const symbol = '588000.SH';
+    const now = Date.parse('2026-12-29T09:50:02+08:00');
+    list.add({ symbol, name: '测试 ETF' });
+    new MonitorSettingsStore(db).update({
+      fusionStrategy: { ...FUSION_SAME_FREQ_CONFIG, enabled: true },
+    });
+    const engine = new FusionStrategyEngine(FUSION_SAME_FREQ_CONFIG);
+    const entry = { symbol, tradeDate: '2026-12-29', name: '测试', price: 1, minuteIndex: 20, nowMs: now };
+    db.saveManualFusionPosition(symbol, engine.recordManualEntry(entry), now);
+    list.update({ symbol, etfStrategy: 'D' });
+    list.update({ symbol, customThresholds: { priceAbove: 2.1 } });
+    list.update({ symbol, etfStrategy: 'A' });
+    list.update({ symbol, etfStrategy: null });
+    const edited = engine.recordManualEntry({ ...entry, price: 1.003, etfStrategy: 'D' });
+    db.saveManualFusionPosition(symbol, edited, now + 1);
+    db.saveManualFusionPosition(symbol, engine.clearPosition(symbol, now + 2), now + 2);
+    expect(db.getAlertEvents()).toEqual([]);
+    db.close();
+    const check = new DatabaseSync(file, { readOnly: true });
+    const rows = check.prepare(
+      'SELECT kind, details_json FROM fusion_review_events ORDER BY id'
+    ).all() as { kind: string; details_json: string }[];
+    check.close();
+    expect(rows.map((r) => r.kind)).toEqual([
+      'SETTINGS', 'MANUAL_ENTRY', 'SELECTION', 'SELECTION', 'SELECTION', 'EDIT_PRICE', 'CLEAR',
+    ]);
+    expect(JSON.parse(rows[2].details_json)).toMatchObject({ openStrategy: 'A', after: { etfStrategy: 'D' } });
+    expect(JSON.parse(rows[5].details_json)).toMatchObject({
+      before: { price: 1 }, after: { price: 1.003, config: { etfStrategy: 'A' } },
+    });
+    expect(JSON.parse(rows[6].details_json).before.price).toBe(1.003);
+  });
+
+  it('复盘跨重启去重，保留缺口与恢复后的独立判断，并按交易日清理', () => {
+    const file = createTempDbPath();
+    const db = new AppDatabase(file);
+    const dates = Array.from({ length: 31 }, (_, i) => makeDate(i));
+    db.upsertTradingDays(dates.map((date) => ({ date, isOpen: true })));
+    const row = {
+      kind: 'DECISION' as const, symbol: '588000.SH', recordedAt: 1,
+      dedupKey: 'DECISION/29/', details: { source: 'first' },
+    };
+    for (const tradeDate of dates) db.recordFusionReview({ ...row, tradeDate });
+    db.close();
+    const again = new AppDatabase(file);
+    const tradeDate = dates[1];
+    again.recordFusionReview({ ...row, tradeDate, details: { source: 'repeat' } });
+    again.recordFusionReview({ ...row, tradeDate, kind: 'SKIP', dedupKey: 'SKIP/29/stale' });
+    again.recordFusionReview({ ...row, tradeDate, symbol: '159915.SZ' });
+    again.pruneOlderThanTradingDays(30);
+    again.close();
+    const check = new DatabaseSync(file, { readOnly: true });
+    const stats = check.prepare(
+      "SELECT count(*) AS n, min(trade_date) AS first, sum(details_json LIKE '%repeat%') AS repeats FROM fusion_review_events"
+    ).get();
+    check.close();
+    expect(stats).toMatchObject({ n: 32, first: dates[1], repeats: 0 });
+  });
+
   it('升级旧库锁定旧仓参数，D 跟踪进度和选择在再次打开数据库后不丢失', () => {
     const file = createTempDbPath();
     const before = new AppDatabase(file);

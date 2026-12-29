@@ -14,6 +14,7 @@ import type {
   WatchlistThresholdOverride,
   WatchlistUpdateInput,
 } from '../../shared/types';
+import { MonitorSettingsStore } from './monitorSettingsStore';
 import type { AppDatabase } from './database';
 
 const THSCODE_REGEX = /^\d{6}\.(SH|SZ)$/;
@@ -321,6 +322,21 @@ export class WatchlistService {
         typeof input.alertEnabled === 'boolean' ? input.alertEnabled : target.alertEnabled,
       customThresholdsJson: nextThresholdsJson,
     });
+    const pick = (item: Pick<WatchlistItemRow, 'customThresholdsJson'>) => ({
+      enabled: parseWatchlistFusionEnabled(item), ...parseEtfSelection(item),
+    });
+    const before = pick(target);
+    const after = pick({ customThresholdsJson: nextThresholdsJson });
+    if (before.enabled !== after.enabled || before.etfStrategy !== after.etfStrategy) {
+      this.db.recordFusionReview({
+        kind: 'SELECTION', symbol, recordedAt: Date.now(),
+        details: {
+          before, after, defaultStrategy: new MonitorSettingsStore(this.db).load().fusionStrategy?.etfStrategy,
+          openStrategy: this.db.getFusionPositions().find((p) => p.symbol === symbol && p.status === 'OPEN')
+            ?.entryConfig?.etfStrategy,
+        },
+      });
+    }
     return this.db.getWatchlist();
   }
 }

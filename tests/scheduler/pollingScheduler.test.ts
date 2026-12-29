@@ -139,6 +139,7 @@ function createFakeHithink(params: {
 describe('PollingScheduler', () => {
   it('做 T 只用对齐的闭合分钟，单股或辅助指数滞后时不误开仓，恢复后仅提醒一次', () => {
     const db = new AppDatabase(':memory:');
+    const review = vi.spyOn(db, 'recordFusionReview');
     const store = createSchedulerMarketStore();
     const builder = new DashboardStateBuilder({
       database: db,
@@ -224,6 +225,21 @@ describe('PollingScheduler', () => {
     quote(symbol, now, 0.97);
     expect(tick().recentAlerts[0].fusionMeta).toMatchObject({ exitReason: 'STOP_LOSS', etfStrategy: 'D' });
     expect(db.getFusionPositions()[0].status).toBe('CLOSED');
+    const events = review.mock.calls.map(([event]) => event);
+    expect(events.find((e) => e.kind === 'DECISION')?.details).toMatchObject({
+      strategy: 'A', expectedClosedIndex: 28, closed: { minuteIndex: 28, price: 1 },
+    });
+    expect(events.filter((e) => e.kind === 'SKIP').map((e) => e.details.reason)).toContain('切换前已收盘的分钟');
+    const signals = events.filter((e) => e.kind === 'SIGNAL');
+    expect(signals).toHaveLength(2);
+    expect(signals[0].details).toMatchObject({
+      strategy: 'D', config: { etfStrategy: 'D' }, positionSide: 'FWD', signal: { isEntry: true },
+    });
+    expect(signals[1].details).toMatchObject({
+      strategy: 'D', nextStrategy: 'A', previousSide: 'FWD', positionSide: null,
+      quote: { price: 0.97 }, closed: { price: 1.005 }, signal: { exitReason: 'STOP_LOSS' },
+    });
+    expect(signals[1].dedupKey).not.toEqual(signals[0].dedupKey);
     db.close();
   });
 
