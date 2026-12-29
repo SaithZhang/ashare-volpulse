@@ -209,6 +209,10 @@ export class WindowManager {
     );
   }
 
+  isDetailWindow(win: BrowserWindow): boolean {
+    return this.detailWindow === win;
+  }
+
   isDetailMinimized(): boolean {
     return Boolean(
       this.detailDesiredVisible &&

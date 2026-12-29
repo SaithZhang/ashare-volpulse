@@ -3,10 +3,16 @@ import {
   ALLOWED_BASELINE_MODES,
   ALLOWED_SLOPE_WINDOWS,
   MARKET_TOTAL_SYMBOL,
+  PLUGIN_GLOBAL_MAX_BADGES_PER_SYMBOL,
   REPLAY_SPEED_MULTIPLIERS,
   areReplayParamsEqual,
   type ReplaySpeedMultiplier,
 } from '../../../shared/constants';
+import type {
+  PluginConfigValues,
+  PluginSemanticTone,
+  ReplayPluginUpdatePatch,
+} from '../../../shared/pluginTypes';
 import type {
   AlertDirection,
   AlertDispatchPayload,
@@ -18,7 +24,7 @@ import type {
   ReplaySessionState,
   SlopeWindowOption,
 } from '../../../shared/types';
-import { playAlertSound } from '../audio/alertSound';
+import { playAlertSound, type AlertSoundTarget } from '../audio/alertSound';
 import {
   extractAlertBaselineTag,
   formatBaselineCopy,
@@ -66,6 +72,23 @@ function parseFiniteOrFallback(raw: string, fallback: number): number {
   if (!trimmed) return fallback;
   const num = Number(trimmed);
   return Number.isFinite(num) ? num : fallback;
+}
+
+/** 仅在「动态播放推进」且未开启回放静音、且该帧新触发告警时解析发声目标（兼容急缩放与 PLUGIN_SIGNAL） */
+export function resolveReplaySoundTarget(
+  state: Pick<ReplaySessionState, 'triggerReason' | 'newlyTriggeredAlerts'>,
+  selectedSymbol: string,
+  replayMuted: boolean
+): AlertSoundTarget | null {
+  if (replayMuted) return null;
+  if (state.triggerReason !== 'play') return null;
+  if (state.newlyTriggeredAlerts.length === 0) return null;
+  const preferred = state.newlyTriggeredAlerts.find((ev) => ev.symbol === selectedSymbol);
+  const chosen = preferred ?? state.newlyTriggeredAlerts[0];
+  if (chosen.eventType === 'PLUGIN_SIGNAL') {
+    return chosen;
+  }
+  return chosen.direction ?? null;
 }
 
 /** 仅在「动态播放推进」且未开启回放静音、且该帧新触发告警时发声；全天直达/Seek/单步均不发声 */
@@ -192,7 +215,7 @@ export interface ReplayConsoleContentProps {
   applyTip: string | null;
   busy: boolean;
   alertSymbolFilter: 'ALL' | 'SELECTED';
-  alertDirectionFilter: 'ALL' | AlertDirection;
+  alertDirectionFilter: 'ALL' | AlertDirection | 'PLUGIN';
   onSelectSymbol: (symbol: string) => void;
   onSelectDate: (tradeDate: string) => void;
   onRefreshDates: () => void;
@@ -209,8 +232,9 @@ export interface ReplayConsoleContentProps {
   onSeek: (stepIndex: number) => void;
   onSetSpeed: (speed: ReplaySpeedMultiplier) => void;
   onAlertSymbolFilterChange: (filter: 'ALL' | 'SELECTED') => void;
-  onAlertDirectionFilterChange: (filter: 'ALL' | AlertDirection) => void;
+  onAlertDirectionFilterChange: (filter: 'ALL' | AlertDirection | 'PLUGIN') => void;
   onClickAlertItem: (item: AlertDispatchPayload) => void;
+  onUpdateReplayPlugins?: (patch: ReplayPluginUpdatePatch) => void;
 }
 
 export function ReplayConsoleContent({
@@ -245,9 +269,13 @@ export function ReplayConsoleContent({
   onAlertSymbolFilterChange,
   onAlertDirectionFilterChange,
   onClickAlertItem,
+  onUpdateReplayPlugins,
 }: ReplayConsoleContentProps) {
   const chartPanel = useRef<HTMLElement>(null);
+  const [pluginsPanelOpen, setPluginsPanelOpen] = useState<boolean>(false);
+  const [pluginInputDrafts, setPluginInputDrafts] = useState<Record<string, string>>({});
   const market = replayState?.marketState ?? null;
+  const replayPlugins = replayState?.replayPlugins ?? null;
   const availableDates = replayState?.availableDates ?? [];
   const totalSteps = replayState?.totalSteps ?? 0;
   const stepIndex = replayState?.stepIndex ?? 0;
@@ -317,14 +345,23 @@ export function ReplayConsoleContent({
       ? null
       : resolveSymbolStatusBadge(selectedSnapshot, { stale: Boolean(market?.status.stale) });
   const pulseClass = flashAlert
-    ? flashAlert.direction === 'SURGE'
-      ? 'replay-pulse-surge'
-      : 'replay-pulse-shrink'
+    ? flashAlert.eventType === 'PLUGIN_SIGNAL'
+      ? flashAlert.pluginMeta?.tone === 'down'
+        ? 'replay-pulse-shrink'
+        : flashAlert.pluginMeta?.tone === 'up'
+          ? 'replay-pulse-surge'
+          : 'pulse-plugin-neutral'
+      : flashAlert.direction === 'SURGE'
+        ? 'replay-pulse-surge'
+        : 'replay-pulse-shrink'
     : '';
 
   const filteredAlerts = useMemo(() => {
     return alerts.filter((ev) => {
       if (alertSymbolFilter === 'SELECTED' && ev.symbol !== selectedSymbol) return false;
+      if (alertDirectionFilter === 'PLUGIN') {
+        return ev.eventType === 'PLUGIN_SIGNAL';
+      }
       if (alertDirectionFilter !== 'ALL' && ev.direction !== alertDirectionFilter) return false;
       return true;
     });
@@ -428,17 +465,36 @@ export function ReplayConsoleContent({
 
         {flashAlert && (
           <div
-            className={`replay-flash-banner ${flashAlert.direction === 'SURGE' ? 'surge' : 'shrink'}`}
+            className={`replay-flash-banner ${
+              flashAlert.eventType === 'PLUGIN_SIGNAL'
+                ? flashAlert.pluginMeta?.tone === 'down'
+                  ? 'threshold-down'
+                  : flashAlert.pluginMeta?.tone === 'up'
+                    ? 'threshold-up'
+                    : 'plugin-neutral'
+                : flashAlert.direction === 'SURGE'
+                  ? 'surge'
+                  : 'shrink'
+            }`}
           >
-            <span>
-              <strong>{flashAlert.name}</strong> ({formatClockTime(flashAlert.createdAt)} ·{' '}
-              {flashAlert.direction === 'SURGE' ? '急放量' : '急缩量'}
-              {flashBaselineTag ? ` · ${flashBaselineTag}` : ''})
-              {typeof flashAlert.windowMultiple === 'number' &&
-              typeof flashAlert.slope === 'number'
-                ? ` ${flashAlert.windowMultiple.toFixed(2)}x · 斜率 ${formatSignedPct(flashAlert.slope, 2)}/分`
-                : ` ${flashAlert.message}`}
-            </span>
+            {flashAlert.eventType === 'PLUGIN_SIGNAL' ? (
+              <span>
+                <strong>{flashAlert.name}</strong> (
+                {flashAlert.minuteIndex === -1 ? '09:25' : formatClockTime(flashAlert.createdAt)} ·{' '}
+                [{flashAlert.pluginMeta?.pluginName ?? '插件'}]{' '}
+                {flashAlert.pluginMeta?.tag ?? '插件信号'}) {flashAlert.message}
+              </span>
+            ) : (
+              <span>
+                <strong>{flashAlert.name}</strong> ({formatClockTime(flashAlert.createdAt)} ·{' '}
+                {flashAlert.direction === 'SURGE' ? '急放量' : '急缩量'}
+                {flashBaselineTag ? ` · ${flashBaselineTag}` : ''})
+                {typeof flashAlert.windowMultiple === 'number' &&
+                typeof flashAlert.slope === 'number'
+                  ? ` ${flashAlert.windowMultiple.toFixed(2)}x · 斜率 ${formatSignedPct(flashAlert.slope, 2)}/分`
+                  : ` ${flashAlert.message}`}
+              </span>
+            )}
           </div>
         )}
 
@@ -857,6 +913,26 @@ export function ReplayConsoleContent({
                   </span>
                 </span>
               )}
+              {(replayPlugins?.badgesBySymbol?.[selectedSymbol] ?? [])
+                .slice(0, PLUGIN_GLOBAL_MAX_BADGES_PER_SYMBOL)
+                .map((pb, idx) => {
+                  const toneClass: Record<PluginSemanticTone, string> = {
+                    up: 'badge-up',
+                    down: 'badge-down',
+                    warn: 'badge-warn',
+                    accent: 'badge-unread',
+                    neutral: 'badge-flat',
+                  };
+                  return (
+                    <span
+                      key={`${pb.pluginId}-${idx}`}
+                      className={`badge badge-compact ${toneClass[pb.tone]}`}
+                      title={`[${pb.pluginName}] ${pb.tooltip ?? pb.text}`}
+                    >
+                      {pb.text}
+                    </span>
+                  );
+                })}
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               {baselineCopy.badgeLabel && (
@@ -933,6 +1009,346 @@ export function ReplayConsoleContent({
         </section>
       )}
 
+      {/* 可折叠「插件回放」面板（分钟级近似回测 + 临时非敏感调参 + 触发统计） */}
+      {replayPlugins &&
+        (replayPlugins.availablePlugins.length > 0 || replayPlugins.error) && (
+          <section className="panel-card compact-card">
+            <div className="panel-title" style={{ marginBottom: pluginsPanelOpen ? '8px' : 0 }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <strong>插件回放</strong>
+                <span className="badge badge-compact badge-flat">
+                  已选 {replayPlugins.enabledPluginIds.length} / {replayPlugins.availablePlugins.length}
+                </span>
+                {replayPlugins.isCustomConfig && (
+                  <span className="badge badge-compact badge-warn">已调参（可应用到实盘）</span>
+                )}
+              </span>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                {replayPlugins.isCustomConfig && onUpdateReplayPlugins && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={busy}
+                      onClick={() => {
+                        setPluginInputDrafts({});
+                        onUpdateReplayPlugins({ resetConfigOverrides: true });
+                      }}
+                    >
+                      重置插件参数
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-accent"
+                      disabled={busy}
+                      onClick={onApplyParamsToLive}
+                    >
+                      应用插件参数到实盘
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setPluginsPanelOpen((v) => !v)}
+                >
+                  {pluginsPanelOpen ? '收起插件回放 ▲' : '展开插件回放 ▼'}
+                </button>
+              </div>
+            </div>
+
+            {replayPlugins.error && (
+              <div className="hud-conflict-banner" style={{ marginTop: '6px', cursor: 'default' }}>
+                插件回放异常（基础 241 帧回放已自动降级照常运行）：{replayPlugins.error}
+              </div>
+            )}
+
+            {pluginsPanelOpen && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                  提示：复盘回放为同一份 <code>evaluate</code> 代码的<strong>分钟级近似回测</strong>
+                  （取每分钟收盘价，不执行 <code>onSchedule</code> / <code>onAlert</code> 且不注入密钥，严格防前视）。
+                </div>
+                {replayPlugins.availablePlugins.map((plugin) => {
+                  const checked = replayPlugins.enabledPluginIds.includes(plugin.id);
+                  const stat = replayPlugins.stats.find((s) => s.pluginId === plugin.id);
+                  const currentCfg: PluginConfigValues =
+                    replayPlugins.configOverrides[plugin.id] ?? plugin.defaultConfig;
+                  const globalFields = (plugin.configSchema?.global ?? []).filter(
+                    (f) => f.type !== 'secret'
+                  );
+                  const perSymbolFields = (plugin.configSchema?.perSymbol ?? []).filter(
+                    (f) => f.type !== 'secret'
+                  );
+                  const currentSymbolCfg =
+                    selectedSymbol !== MARKET_TOTAL_SYMBOL
+                      ? (currentCfg.perSymbol[selectedSymbol] ?? {})
+                      : {};
+
+                  const togglePlugin = (nextChecked: boolean) => {
+                    if (!onUpdateReplayPlugins) return;
+                    const nextIds = nextChecked
+                      ? Array.from(new Set([...replayPlugins.enabledPluginIds, plugin.id]))
+                      : replayPlugins.enabledPluginIds.filter((id) => id !== plugin.id);
+                    onUpdateReplayPlugins({ enabledPluginIds: nextIds });
+                  };
+
+                  const updateGlobalField = (key: string, value: number | boolean | string | null) => {
+                    if (!onUpdateReplayPlugins) return;
+                    onUpdateReplayPlugins({
+                      configOverrides: {
+                        [plugin.id]: {
+                          global: { ...currentCfg.global, [key]: value },
+                          perSymbol: currentCfg.perSymbol,
+                        },
+                      },
+                    });
+                  };
+
+                  const updatePerSymbolField = (
+                    sym: string,
+                    key: string,
+                    value: number | boolean | string | null
+                  ) => {
+                    if (!onUpdateReplayPlugins) return;
+                    onUpdateReplayPlugins({
+                      configOverrides: {
+                        [plugin.id]: {
+                          global: currentCfg.global,
+                          perSymbol: {
+                            ...currentCfg.perSymbol,
+                            [sym]: {
+                              ...(currentCfg.perSymbol[sym] ?? {}),
+                              [key]: value,
+                            },
+                          },
+                        },
+                      },
+                    });
+                  };
+
+                  const renderReplayField = (
+                    field: (typeof globalFields)[number],
+                    draftKey: string,
+                    val: number | boolean | string | null | undefined,
+                    onCommit: (nextVal: number | boolean | string | null) => void
+                  ) => {
+                    if (field.type === 'boolean') {
+                      return (
+                        <label
+                          key={draftKey}
+                          style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px' }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={Boolean(val)}
+                            disabled={busy}
+                            onChange={(e) => onCommit(e.target.checked)}
+                          />
+                          <span>{field.label}</span>
+                        </label>
+                      );
+                    }
+                    if (field.type === 'select') {
+                      return (
+                        <label
+                          key={draftKey}
+                          style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px' }}
+                        >
+                          <span>{field.label}</span>
+                          <select
+                            className="input-sm"
+                            value={String(val ?? field.default)}
+                            disabled={busy}
+                            onChange={(e) => onCommit(e.target.value)}
+                          >
+                            {field.options.map((o) => (
+                              <option key={o.value} value={o.value}>
+                                {o.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      );
+                    }
+                    if (field.type === 'number') {
+                      const shown =
+                        draftKey in pluginInputDrafts
+                          ? pluginInputDrafts[draftKey]
+                          : val === null || val === undefined
+                            ? ''
+                            : String(val);
+                      const commitNumeric = () => {
+                        const raw = (pluginInputDrafts[draftKey] ?? shown).trim();
+                        setPluginInputDrafts((prev) => {
+                          const next = { ...prev };
+                          delete next[draftKey];
+                          return next;
+                        });
+                        if (!raw) {
+                          if (field.nullable) onCommit(null);
+                          return;
+                        }
+                        const parsed = Number(raw);
+                        if (Number.isFinite(parsed) && parsed !== val) {
+                          onCommit(parsed);
+                        }
+                      };
+                      return (
+                        <label
+                          key={draftKey}
+                          style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px' }}
+                        >
+                          <span>{field.label}</span>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            className="input-sm"
+                            style={{ width: '76px' }}
+                            value={shown}
+                            placeholder={field.nullable ? '留空' : undefined}
+                            onChange={(e) =>
+                              setPluginInputDrafts((prev) => ({ ...prev, [draftKey]: e.target.value }))
+                            }
+                            onBlur={commitNumeric}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') commitNumeric();
+                            }}
+                          />
+                        </label>
+                      );
+                    }
+                    const shownText =
+                      draftKey in pluginInputDrafts ? pluginInputDrafts[draftKey] : String(val ?? '');
+                    const commitText = () => {
+                      const nextText = pluginInputDrafts[draftKey] ?? shownText;
+                      setPluginInputDrafts((prev) => {
+                        const next = { ...prev };
+                        delete next[draftKey];
+                        return next;
+                      });
+                      if (nextText !== String(val ?? '')) {
+                        onCommit(nextText);
+                      }
+                    };
+                    return (
+                      <label
+                        key={draftKey}
+                        style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px' }}
+                      >
+                        <span>{field.label}</span>
+                        <input
+                          type="text"
+                          className="input-sm"
+                          style={{ width: '120px' }}
+                          value={shownText}
+                          onChange={(e) =>
+                            setPluginInputDrafts((prev) => ({ ...prev, [draftKey]: e.target.value }))
+                          }
+                          onBlur={commitText}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') commitText();
+                          }}
+                        />
+                      </label>
+                    );
+                  };
+
+                  return (
+                    <div
+                      key={plugin.id}
+                      style={{
+                        border: '1px solid var(--border-subtle)',
+                        borderRadius: '6px',
+                        padding: '8px 10px',
+                        background: 'rgba(255,255,255,0.02)',
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: '8px',
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={busy}
+                            onChange={(e) => togglePlugin(e.target.checked)}
+                          />
+                          <strong>{plugin.name}</strong>
+                          <span className="muted-mono">v{plugin.version}</span>
+                        </label>
+                        {stat && (
+                          <div style={{ display: 'flex', gap: '8px', fontSize: '11px', color: 'var(--text-secondary)' }}>
+                            <span>触发 {stat.triggerCount} 次</span>
+                            <span>均耗 {stat.avgEvalMs.toFixed(2)}ms</span>
+                            {stat.error && <span className="tone-down">报错：{stat.error}</span>}
+                          </div>
+                        )}
+                      </div>
+
+                      {checked && globalFields.length > 0 && (
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            gap: '10px',
+                            marginTop: '8px',
+                            paddingTop: '8px',
+                            borderTop: '1px dashed var(--border-subtle)',
+                          }}
+                        >
+                          {globalFields.map((field) =>
+                            renderReplayField(
+                              field,
+                              `${plugin.id}:global:${field.key}`,
+                              currentCfg.global[field.key] ?? field.default,
+                              (nextVal) => updateGlobalField(field.key, nextVal)
+                            )
+                          )}
+                        </div>
+                      )}
+
+                      {checked &&
+                        perSymbolFields.length > 0 &&
+                        selectedSymbol !== MARKET_TOTAL_SYMBOL && (
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexWrap: 'wrap',
+                              alignItems: 'center',
+                              gap: '10px',
+                              marginTop: '8px',
+                              paddingTop: '8px',
+                              borderTop: '1px dashed var(--border-subtle)',
+                            }}
+                          >
+                            <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                              当前标的（{displayName}）：
+                            </span>
+                            {perSymbolFields.map((field) =>
+                              renderReplayField(
+                                field,
+                                `${plugin.id}:sym:${selectedSymbol}:${field.key}`,
+                                currentSymbolCfg[field.key] ?? field.default,
+                                (nextVal) => updatePerSymbolField(selectedSymbol, field.key, nextVal)
+                              )
+                            )}
+                          </div>
+                        )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
       {/* ECharts 双图联动（与实盘同源绘制，三角完全由回放推演告警驱动） */}
       {market && (
         <section ref={chartPanel} className="panel-card chart-panel-card">
@@ -941,6 +1357,7 @@ export function ReplayConsoleContent({
             symbol={selectedSymbol}
             alerts={alerts}
             fusionSignals={signals}
+            pluginOverlay={replayPlugins?.overlaysBySymbol?.[selectedSymbol] ?? null}
             slopeWindow={metrics?.slopeWindow ?? params?.slopeWindow ?? 5}
             expandThresholdPct={params?.expandThresholdPct}
             shrinkThresholdPct={params?.shrinkThresholdPct}
@@ -1078,6 +1495,13 @@ export function ReplayConsoleContent({
                 >
                   急缩
                 </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${alertDirectionFilter === 'PLUGIN' ? 'active' : ''}`}
+                  onClick={() => onAlertDirectionFilterChange('PLUGIN')}
+                >
+                  插件
+                </button>
               </div>
             </div>
           </div>
@@ -1091,6 +1515,38 @@ export function ReplayConsoleContent({
           ) : (
             <div className="alert-list replay-alert-list">
               {filteredAlerts.map((ev) => {
+                if (ev.eventType === 'PLUGIN_SIGNAL') {
+                  const pMeta = ev.pluginMeta;
+                  const tone = pMeta?.tone ?? 'neutral';
+                  const rowCls =
+                    tone === 'up' ? 'threshold-up' : tone === 'down' ? 'threshold-down' : '';
+                  const badgeCls =
+                    tone === 'up' ? 'badge-up' : tone === 'down' ? 'badge-down' : 'badge-flat';
+                  return (
+                    <div
+                      key={ev.id}
+                      className={`alert-row clickable ${rowCls}`}
+                      title={`点击定位到 ${ev.name} 的该插件信号分钟`}
+                      onClick={() => onClickAlertItem(ev)}
+                    >
+                      <div className="alert-row-head">
+                        <span className="alert-row-title">
+                          <strong>{ev.name}</strong>{' '}
+                          <span className="muted-mono">{ev.symbol}</span> ·{' '}
+                          <span className={`badge ${badgeCls}`}>{pMeta?.tag ?? '插件信号'}</span>{' '}
+                          <span className="badge badge-compact badge-muted">
+                            [{pMeta?.pluginName ?? '插件'}]
+                          </span>
+                        </span>
+                        <span className="alert-row-meta">
+                          {ev.tradeDate} {ev.minuteIndex === -1 ? '09:25' : formatClockTime(ev.createdAt)}
+                        </span>
+                      </div>
+                      <div className="alert-row-message">{ev.message}</div>
+                    </div>
+                  );
+                }
+
                 const isSurge = ev.direction === 'SURGE';
                 const evBaselineTag = extractAlertBaselineTag(ev.message);
                 return (
@@ -1170,7 +1626,9 @@ export function ReplayConsolePanel({
   const [applyTip, setApplyTip] = useState<string | null>(null);
   const [busy, setBusy] = useState<boolean>(false);
   const [alertSymbolFilter, setAlertSymbolFilter] = useState<'ALL' | 'SELECTED'>('ALL');
-  const [alertDirectionFilter, setAlertDirectionFilter] = useState<'ALL' | AlertDirection>('ALL');
+  const [alertDirectionFilter, setAlertDirectionFilter] = useState<
+    'ALL' | AlertDirection | 'PLUGIN'
+  >('ALL');
 
   const selectedSymbolRef = useRef(selectedSymbol);
   const replayMutedRef = useRef(replayMuted);
@@ -1205,13 +1663,13 @@ export function ReplayConsolePanel({
         return;
       }
 
-      const soundDir = resolveReplaySoundDirection(
+      const soundTarget = resolveReplaySoundTarget(
         next,
         selectedSymbolRef.current,
         replayMutedRef.current
       );
-      if (soundDir) {
-        void playAlertSound(soundDir, false);
+      if (soundTarget) {
+        void playAlertSound(soundTarget, false);
       }
 
       if (next.newlyTriggeredAlerts.length > 0) {
@@ -1540,6 +1998,14 @@ export function ReplayConsolePanel({
       onAlertSymbolFilterChange={setAlertSymbolFilter}
       onAlertDirectionFilterChange={setAlertDirectionFilter}
       onClickAlertItem={handleClickAlertItem}
+      onUpdateReplayPlugins={(patch) => {
+        setBusy(true);
+        void window.api
+          .updateReplayPlugins?.(patch)
+          .then((next) => applyIncomingState(next, false))
+          .catch(() => {})
+          .finally(() => setBusy(false));
+      }}
     />
   );
 }

@@ -766,4 +766,85 @@ describe('buildEnergyChartDataset', () => {
     expect(dataset.alertMarkers[0].minuteIndex).toBe(122);
     expect(dataset.alertMarkers[0].direction).toBe('SURGE');
   });
+
+  it('projects PLUGIN_SIGNAL chartMarker (including minuteIndex=-1 -> slot 0) to pluginMarkers, keeps lower alertMarkers strictly VOLUME_SLOPE, and caps pluginLines at 12', () => {
+    const market = makeDashboard();
+    const alerts = [
+      {
+        id: 201,
+        symbol: '000001.SH',
+        name: '上证指数',
+        tradeDate: '2026-11-25',
+        minuteIndex: -1,
+        eventType: 'PLUGIN_SIGNAL' as const,
+        direction: null,
+        slope: null,
+        windowMultiple: null,
+        cumRatio: null,
+        ruleKey: 'PLUGIN:p1:000001.SH:AUCTION',
+        thresholdMeta: null,
+        pluginMeta: {
+          pluginId: 'p1',
+          pluginName: '竞价策略',
+          tag: '竞买',
+          tone: 'up' as const,
+          chartMarker: { label: '竞买', shape: 'triangleUp' as const, color: '#f85149' },
+        },
+        message: '竞价触发',
+        createdAt: 1764033900000,
+        isRead: false,
+      },
+    ];
+
+    const fourteenLines = Array.from({ length: 14 }, (_, i) => ({
+      pluginId: `p${i}`,
+      pluginName: `插件${i}`,
+      id: `l${i}`,
+      seriesKey: `plugin:p${i}:l${i}`,
+      name: `线${i}`,
+      axis: 'price' as const,
+      color: '#f59e0b',
+      width: 1.2,
+      style: 'solid' as const,
+      data: new Array<number | null>(241).fill(null),
+      repaintable: false,
+    }));
+
+    const dataset = buildEnergyChartDataset({
+      market,
+      symbol: '000001.SH',
+      alerts,
+      pluginOverlay: {
+        lines: fourteenLines,
+        priceLines: [],
+        markers: [],
+      },
+    });
+
+    expect(dataset.alertMarkers).toHaveLength(0);
+    expect(dataset.pluginLines).toHaveLength(12);
+    expect(dataset.pluginMarkers).toHaveLength(1);
+    expect(dataset.pluginMarkers[0].slotIndex).toBe(0);
+    expect(dataset.pluginMarkers[0].label).toBe('竞买');
+
+    // 持久化脏库若含非法 CSS 注入色值，必须二次校验并回退安全色板
+    const unsafeDataset = buildEnergyChartDataset({
+      market,
+      symbol: '000001.SH',
+      alerts: [
+        {
+          ...alerts[0],
+          id: 902,
+          pluginMeta: {
+            ...alerts[0].pluginMeta!,
+            chartMarker: {
+              label: '测试',
+              color: 'red;background:url(javascript:alert(1))',
+            },
+          },
+        },
+      ],
+    });
+    expect(unsafeDataset.pluginMarkers[0].color).toBe('#f85149');
+  });
 });

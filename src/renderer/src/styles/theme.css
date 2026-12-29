@@ -2676,6 +2676,19 @@ body,
 .strategy-tab:not(.active) { color: #79c0ff; background: #388bfd20; border-color: #388bfd66; white-space: nowrap; }
 /* 与紧凑量价徽章同高，切换时不挤动相邻行。 */
 .hud-quote-row-minimal > [class*="badge-vp-"] { padding: 0; }
+.hud-plugin-badges {
+  display: flex;
+  grid-column: 1 / -1;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+}
+.hud-plugin-badges > .badge {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .hud-simulation { line-height: calc(9px * 1.5 + 2px); grid-column: 4 / -1; text-align: right; font-weight: 600; white-space: nowrap; font-size: 10.5px; }
 .intraday { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
 .intraday .panel-title, .intraday form { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
@@ -2689,3 +2702,16 @@ button.intraday-grid { border: 0; border-top: 1px solid var(--border-subtle); ba
 button.intraday-grid:hover { background: #388bfd14; }
 .intraday small { display: block; font-size: 11px; margin-top: 3px; }
 .intraday-grid > :nth-child(n+5) { text-align: right; }
+
+/* 插件中性信号（tone: 'neutral'）使用冷静蓝灰色，与红涨/绿跌区分 */
+.hud-shell.pulse-plugin-neutral {
+  border-color: rgba(88, 166, 255, 0.72);
+  box-shadow: 0 0 0 1px rgba(88, 166, 255, 0.35), 0 0 18px rgba(88, 166, 255, 0.22);
+}
+
+.hud-alert-banner.plugin-neutral,
+.replay-flash-banner.plugin-neutral {
+  background: rgba(88, 166, 255, 0.14);
+  border-color: rgba(88, 166, 255, 0.45);
+  color: #a5d6ff;
+}

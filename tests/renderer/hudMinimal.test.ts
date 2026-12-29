@@ -596,6 +596,24 @@ describe('HUD minimal mode', () => {
     expect(fbAlertStd).toContain('沪深两市 · 急缩 · 基线回退：上一交易日 (-3.80%/分 · 0.52x)');
   });
 
+  it('标准窗的插件徽章和做 T 顺延同时可见，未启用插件不留空行', () => {
+    const open = recordedSignal();
+    const blocked = { ...recordedSignal({ action: 'SELL', entryPrice: open.fusionMeta.triggerPrice, limitBlocked: true }),
+      id: 2, createdAt: open.createdAt + 1000 };
+    const market = makeMarketState({ watchlist: [makeStock(open.symbol, open.name, 3.03, 1)] });
+    market.intradayBook = buildIntradayBook(open.tradeDate, blocked.createdAt, [open, blocked]);
+    const shell = makeShellState('standard');
+    expect(renderHud({ market, shell })).not.toContain('hud-plugin-badges');
+    const html = renderHud({ market, shell, pluginBadges: {
+      tradeDate: open.tradeDate, asOfTimestampMs: blocked.createdAt, stale: false,
+      bySymbol: { [open.symbol]: [{ pluginId: 'test.vwap', pluginName: 'VWAP',
+        text: '均线 +1.8%', tone: 'up', tooltip: null }] },
+    } });
+    expect(html).toContain('正T顺延');
+    expect(html).toContain('hud-plugin-badges');
+    expect(html).toContain('均线 +1.8%');
+  });
+
   it.each(['standard', 'minimal'] as const)('%s 正T顺延保持提醒，清除后恢复原行情', mode => {
     const open = recordedSignal({ triggerPrice: 3 });
     const blocked = { ...recordedSignal({ action: 'SELL', entryPrice: 3, limitBlocked: true }),

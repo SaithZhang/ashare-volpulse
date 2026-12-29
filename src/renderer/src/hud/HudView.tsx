@@ -11,7 +11,16 @@ import {
   isThresholdAlertEventType,
   resolveThresholdAlertTone,
 } from '../../../core/thresholdAlertEngine';
-import { HUD_MINIMAL_WATCHLIST_LIMIT, MARKET_TOTAL_SYMBOL } from '../../../shared/constants';
+import {
+  HUD_MINIMAL_WATCHLIST_LIMIT,
+  MARKET_TOTAL_SYMBOL,
+  PLUGIN_GLOBAL_MAX_BADGES_PER_SYMBOL,
+} from '../../../shared/constants';
+import type {
+  LivePluginBadgesPayload,
+  PluginSemanticTone,
+  SanitizedPluginBadge,
+} from '../../../shared/pluginTypes';
 import type {
   AlertDirection,
   AlertDispatchPayload,
@@ -92,6 +101,23 @@ export function resolveHudAlertPresentation(
     };
   }
 
+  if (activeAlert.eventType === 'PLUGIN_SIGNAL') {
+    const tone = activeAlert.pluginMeta?.tone ?? 'neutral';
+    const tag = activeAlert.pluginMeta?.tag?.trim() || '插件信号';
+    const pluginName = activeAlert.pluginMeta?.pluginName?.trim() || '插件扩展';
+    return {
+      pulseClass:
+        tone === 'up'
+          ? 'pulse-threshold-up'
+          : tone === 'down'
+            ? 'pulse-threshold-down'
+            : 'pulse-plugin-neutral',
+      bannerClass:
+        tone === 'up' ? 'threshold-up' : tone === 'down' ? 'threshold-down' : 'plugin-neutral',
+      summaryText: `${prefix}[${pluginName}] ${tag} · ${activeAlert.message}`,
+    };
+  }
+
   if (isThresholdAlertEventType(activeAlert.eventType)) {
     const tone =
       activeAlert.thresholdMeta?.tone ?? resolveThresholdAlertTone(activeAlert.eventType);
@@ -120,11 +146,35 @@ export function resolveHudAlertPresentation(
   };
 }
 
+function mapPluginToneToBadgeClass(tone: PluginSemanticTone): string {
+  switch (tone) {
+    case 'up':
+      return 'badge-up';
+    case 'down':
+      return 'badge-down';
+    case 'warn':
+      return 'badge-warn';
+    case 'accent':
+      return 'badge-unread';
+    default:
+      return 'badge-flat';
+  }
+}
+
+export function selectHudPluginBadges(
+  pluginBadges: LivePluginBadgesPayload | null | undefined,
+  symbol: string
+): SanitizedPluginBadge[] {
+  const list = pluginBadges?.bySymbol?.[symbol] ?? [];
+  return list.slice(0, PLUGIN_GLOBAL_MAX_BADGES_PER_SYMBOL);
+}
+
 export interface HudContentProps {
   market: MarketDashboardState | null;
   shell: DesktopShellState | null;
   monitorConfig: MonitorConfig | null;
   activeAlert: AlertDispatchPayload | null;
+  pluginBadges?: LivePluginBadgesPayload | null;
   watchlistExpanded: boolean;
   trayBannerDismissed?: boolean;
   onDismissTrayBanner?: () => void;
@@ -146,6 +196,7 @@ export function HudContent({
   shell,
   monitorConfig,
   activeAlert,
+  pluginBadges = null,
   watchlistExpanded,
   trayBannerDismissed = false,
   onDismissTrayBanner,
@@ -223,6 +274,26 @@ export function HudContent({
     const timer = window.setInterval(() => setShowTrade(prev => !prev), 3000);
     return () => window.clearInterval(timer);
   }, [hasOpen]);
+
+  // 插件徽章独立占一行，避免挤占价格、做 T 和量能列。
+  const quoteBadges = (symbol: string) => {
+    const badges = selectHudPluginBadges(pluginBadges, symbol);
+    if (!badges.length) return null;
+    return (
+      <div className="hud-plugin-badges">
+        {badges.map((pb, idx) => (
+          <span
+            key={`${pb.pluginId}-${idx}`}
+            className={`badge badge-compact ${mapPluginToneToBadgeClass(pb.tone)}`}
+            style={pluginBadges?.stale ? { opacity: 0.65 } : undefined}
+            title={`[${pb.pluginName}] ${pb.tooltip ?? pb.text}${pluginBadges?.stale ? '（插件数据陈旧）' : ''}`}
+          >
+            {pb.text}
+          </span>
+        ))}
+      </div>
+    );
+  };
 
   const quoteEnd = (item: SymbolEnergySnapshot) => {
     const trade = openTrades.get(item.symbol);
@@ -358,6 +429,16 @@ export function HudContent({
                 <span className={`badge badge-compact badge-${volBadge.tone}`}>
                   {volBadge.label}
                 </span>
+                {selectHudPluginBadges(pluginBadges, MARKET_TOTAL_SYMBOL).map((pb, idx) => (
+                  <span
+                    key={`mt-min-${pb.pluginId}-${idx}`}
+                    className={`badge badge-compact ${mapPluginToneToBadgeClass(pb.tone)}`}
+                    style={pluginBadges?.stale ? { opacity: 0.65 } : undefined}
+                    title={`[${pb.pluginName}] ${pb.tooltip ?? pb.text}${pluginBadges?.stale ? '（插件数据陈旧）' : ''}`}
+                  >
+                    {pb.text}
+                  </span>
+                ))}
               </div>
             </div>
 
@@ -581,6 +662,16 @@ export function HudContent({
                 </span>
               )}
               <span className={`badge badge-${volBadge.tone}`}>{volBadge.label}</span>
+              {selectHudPluginBadges(pluginBadges, MARKET_TOTAL_SYMBOL).map((pb, idx) => (
+                <span
+                  key={`mt-std-${pb.pluginId}-${idx}`}
+                  className={`badge badge-compact ${mapPluginToneToBadgeClass(pb.tone)}`}
+                  style={pluginBadges?.stale ? { opacity: 0.65 } : undefined}
+                  title={`[${pb.pluginName}] ${pb.tooltip ?? pb.text}${pluginBadges?.stale ? '（插件数据陈旧）' : ''}`}
+                >
+                  {pb.text}
+                </span>
+              ))}
             </div>
           </div>
 
@@ -641,6 +732,7 @@ export function HudContent({
                     >
                       {statusBadge.label}
                     </span>
+                    {quoteBadges(item.symbol)}
                   </div>
                 );
               })}
@@ -714,6 +806,7 @@ export function HudContent({
                       <span className="hud-quote-price">{formatPrice(price, item.symbol)}</span>
                       <span className={`hud-quote-pct ${toneClass}`}>{formatSignedPct(pct, 2)}</span>
                       {quoteEnd(item)}
+                      {quoteBadges(item.symbol)}
                     </div>
                   );
                 })
@@ -813,6 +906,7 @@ export function HudView() {
   const [shell, setShell] = useState<DesktopShellState | null>(null);
   const [monitorConfig, setMonitorConfig] = useState<MonitorConfig | null>(null);
   const [activeAlert, setActiveAlert] = useState<AlertDispatchPayload | null>(null);
+  const [pluginBadges, setPluginBadges] = useState<LivePluginBadgesPayload | null>(null);
   const [watchlistExpanded, setWatchlistExpanded] = useState<boolean>(true);
   const [trayBannerDismissed, setTrayBannerDismissed] = useState<boolean>(false);
   const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -832,9 +926,18 @@ export function HudView() {
         if (initial) setMarket(initial);
       })
       .catch(() => {});
+    void window.api
+      .getLivePluginBadges?.()
+      .then((initial) => {
+        if (initial) setPluginBadges(initial);
+      })
+      .catch(() => {});
 
     const unsubMarket = window.api.onMarketStateUpdated((next) => {
       setMarket(next);
+    });
+    const unsubPluginBadges = window.api.onPluginBadgesUpdated?.((next) => {
+      setPluginBadges(next);
     });
     const unsubShell = window.api.onShellStateUpdated((next) => {
       setShell(next);
@@ -858,6 +961,7 @@ export function HudView() {
 
     return () => {
       unsubMarket();
+      unsubPluginBadges?.();
       unsubShell();
       unsubMonitor();
       unsubAlert();
@@ -874,6 +978,7 @@ export function HudView() {
         shell={shell}
         monitorConfig={monitorConfig}
         activeAlert={activeAlert}
+        pluginBadges={pluginBadges}
         watchlistExpanded={watchlistExpanded}
         trayBannerDismissed={trayBannerDismissed}
         onDismissTrayBanner={() => setTrayBannerDismissed(true)}

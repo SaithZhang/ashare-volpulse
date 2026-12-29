@@ -1,5 +1,15 @@
 import type { ReplaySpeedMultiplier } from './constants';
 import type {
+  LivePluginBadgesPayload,
+  LivePluginOverlaysPayload,
+  PluginCommitImportOptions,
+  PluginCommitImportResult,
+  PluginImportPreview,
+  PluginLogEntry,
+  PluginManagerSnapshot,
+  ReplayPluginUpdatePatch,
+} from './pluginTypes';
+import type {
   AlertDirection,
   AlertDispatchPayload,
   AlertEventRow,
@@ -100,6 +110,7 @@ export const IPC_CHANNELS = {
   REPLAY_SET_SPEED: 'replay:set-speed',
   REPLAY_UPDATE_PARAMS: 'replay:update-params',
   REPLAY_RESET_PARAMS: 'replay:reset-params',
+  REPLAY_UPDATE_PLUGINS: 'replay:update-plugins',
   REPLAY_APPLY_PARAMS_TO_LIVE: 'replay:apply-params-to-live',
   REPLAY_STATE_UPDATED: 'replay:state-updated',
   UPDATE_GET_STATE: 'update:get-state',
@@ -113,6 +124,24 @@ export const IPC_CHANNELS = {
   UPDATE_OPEN_EXTERNAL_URL: 'update:open-external-url',
   UPDATE_DISMISS_LAST_ERROR: 'update:dismiss-last-error',
   UPDATE_STATE_UPDATED: 'update:state-updated',
+  PLUGIN_GET_ALL: 'plugin:get-all',
+  PLUGIN_PICK_AND_PREVIEW: 'plugin:pick-and-preview',
+  PLUGIN_COMMIT_IMPORT: 'plugin:commit-import',
+  PLUGIN_SET_ENABLED: 'plugin:set-enabled',
+  PLUGIN_SET_REPLAY_ENABLED: 'plugin:set-replay-enabled',
+  PLUGIN_SAVE_CONFIG: 'plugin:save-config',
+  PLUGIN_SAVE_SECRET: 'plugin:save-secret',
+  PLUGIN_CLEAR_SECRET: 'plugin:clear-secret',
+  PLUGIN_RELOAD: 'plugin:reload',
+  PLUGIN_RESTART_WORKER: 'plugin:restart-worker',
+  PLUGIN_UNINSTALL: 'plugin:uninstall',
+  PLUGIN_GET_LOGS: 'plugin:get-logs',
+  PLUGIN_OPEN_DIR: 'plugin:open-dir',
+  PLUGIN_STATE_UPDATED: 'plugin:state-updated',
+  PLUGIN_GET_LIVE_OVERLAYS: 'plugin:get-live-overlays',
+  PLUGIN_GET_LIVE_BADGES: 'plugin:get-live-badges',
+  PLUGIN_OVERLAYS_UPDATED: 'plugin:overlays-updated',
+  PLUGIN_BADGES_UPDATED: 'plugin:badges-updated',
 } as const;
 
 /** 通过 contextBridge 暴露给渲染进程的严格类型化 API */
@@ -188,6 +217,7 @@ export interface PreloadApi {
   setReplaySpeed(speed: ReplaySpeedMultiplier): Promise<ReplaySessionState>;
   updateReplayParams(patch: Partial<ReplayMonitorParams>): Promise<ReplaySessionState>;
   resetReplayParams(): Promise<ReplaySessionState>;
+  updateReplayPlugins(patch: ReplayPluginUpdatePatch): Promise<ReplaySessionState>;
   applyReplayParamsToLive(): Promise<ReplayApplyParamsResult>;
   getUpdateState(): Promise<UpdateState>;
   checkForUpdates(): Promise<UpdateState>;
@@ -199,6 +229,28 @@ export interface PreloadApi {
   openUpdateDownloadFolder(): Promise<boolean>;
   openExternalUrl(url: string): Promise<boolean>;
   dismissLastUpdateError(): Promise<UpdateState>;
+  getPluginsSnapshot(): Promise<PluginManagerSnapshot>;
+  pickAndPreviewPlugin(): Promise<PluginImportPreview | null>;
+  commitImportPlugin(
+    previewToken: string,
+    options?: PluginCommitImportOptions
+  ): Promise<PluginCommitImportResult>;
+  setPluginEnabled(pluginId: string, enabled: boolean): Promise<PluginManagerSnapshot>;
+  setPluginReplayEnabled(pluginId: string, replayEnabled: boolean): Promise<PluginManagerSnapshot>;
+  savePluginConfig(pluginId: string, config: unknown): Promise<PluginManagerSnapshot>;
+  savePluginSecret(
+    pluginId: string,
+    fieldKey: string,
+    plainValue: string
+  ): Promise<PluginManagerSnapshot>;
+  clearPluginSecret(pluginId: string, fieldKey: string): Promise<PluginManagerSnapshot>;
+  reloadPlugin(pluginId: string): Promise<PluginManagerSnapshot>;
+  restartPluginWorker(): Promise<PluginManagerSnapshot>;
+  uninstallPlugin(pluginId: string, removeDataDir?: boolean): Promise<PluginManagerSnapshot>;
+  getPluginLogs(pluginId: string): Promise<PluginLogEntry[]>;
+  openPluginsDir(): Promise<boolean>;
+  getLivePluginOverlays(): Promise<LivePluginOverlaysPayload | null>;
+  getLivePluginBadges(): Promise<LivePluginBadgesPayload | null>;
   onMarketStateUpdated(listener: (state: MarketDashboardState) => void): () => void;
   onAlertTriggered(listener: (event: AlertDispatchPayload) => void): () => void;
   onFusionPopupUpdated(listener: (alerts: AlertDispatchPayload[]) => void): () => void;
@@ -207,4 +259,7 @@ export interface PreloadApi {
   onMonitorConfigUpdated(listener: (config: MonitorConfig) => void): () => void;
   onReplayStateUpdated(listener: (state: ReplaySessionState) => void): () => void;
   onUpdateStateUpdated(listener: (state: UpdateState) => void): () => void;
+  onPluginStateUpdated(listener: (snapshot: PluginManagerSnapshot) => void): () => void;
+  onPluginOverlaysUpdated(listener: (payload: LivePluginOverlaysPayload) => void): () => void;
+  onPluginBadgesUpdated(listener: (payload: LivePluginBadgesPayload) => void): () => void;
 }

@@ -14,7 +14,7 @@ export type AlertSoundPattern =
 
 export type AlertSoundTarget =
   | AlertSoundPattern
-  | Pick<AlertDispatchPayload, 'eventType' | 'direction' | 'thresholdMeta'>;
+  | Pick<AlertDispatchPayload, 'eventType' | 'direction' | 'thresholdMeta' | 'pluginMeta'>;
 
 let sharedAudioContext: AudioContext | null = null;
 
@@ -85,6 +85,9 @@ export function resolveAlertSoundPattern(target: AlertSoundTarget): AlertSoundPa
   }
   if (isFusionAlertEventType(target.eventType)) {
     return target.eventType;
+  }
+  if (target.eventType === 'PLUGIN_SIGNAL') {
+    return target.pluginMeta?.tone === 'down' ? 'THRESHOLD_DOWN' : 'THRESHOLD_UP';
   }
   if (isThresholdAlertEventType(target.eventType)) {
     const tone = target.thresholdMeta?.tone ?? resolveThresholdAlertTone(target.eventType);
