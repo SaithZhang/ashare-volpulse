@@ -2,6 +2,13 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { ReplaySpeedMultiplier } from '../shared/constants';
 import { IPC_CHANNELS, type PreloadApi } from '../shared/ipc';
 import type {
+  LivePluginBadgesPayload,
+  LivePluginOverlaysPayload,
+  PluginCommitImportOptions,
+  PluginManagerSnapshot,
+  ReplayPluginUpdatePatch,
+} from '../shared/pluginTypes';
+import type {
   AlertDirection,
   AlertDispatchPayload,
   CustomHttpProviderConfig,
@@ -114,6 +121,8 @@ const api: PreloadApi = {
   updateReplayParams: (patch: Partial<ReplayMonitorParams>) =>
     ipcRenderer.invoke(IPC_CHANNELS.REPLAY_UPDATE_PARAMS, patch),
   resetReplayParams: () => ipcRenderer.invoke(IPC_CHANNELS.REPLAY_RESET_PARAMS),
+  updateReplayPlugins: (patch: ReplayPluginUpdatePatch) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REPLAY_UPDATE_PLUGINS, patch),
   applyReplayParamsToLive: () => ipcRenderer.invoke(IPC_CHANNELS.REPLAY_APPLY_PARAMS_TO_LIVE),
 
   getUpdateState: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_GET_STATE),
@@ -127,6 +136,28 @@ const api: PreloadApi = {
   openUpdateDownloadFolder: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_OPEN_DOWNLOAD_FOLDER),
   openExternalUrl: (url: string) => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_OPEN_EXTERNAL_URL, url),
   dismissLastUpdateError: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_DISMISS_LAST_ERROR),
+  getPluginsSnapshot: () => ipcRenderer.invoke(IPC_CHANNELS.PLUGIN_GET_ALL),
+  pickAndPreviewPlugin: () => ipcRenderer.invoke(IPC_CHANNELS.PLUGIN_PICK_AND_PREVIEW),
+  commitImportPlugin: (previewToken: string, options?: PluginCommitImportOptions) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PLUGIN_COMMIT_IMPORT, previewToken, options),
+  setPluginEnabled: (pluginId: string, enabled: boolean) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PLUGIN_SET_ENABLED, pluginId, enabled),
+  setPluginReplayEnabled: (pluginId: string, replayEnabled: boolean) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PLUGIN_SET_REPLAY_ENABLED, pluginId, replayEnabled),
+  savePluginConfig: (pluginId: string, config: unknown) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PLUGIN_SAVE_CONFIG, pluginId, config),
+  savePluginSecret: (pluginId: string, fieldKey: string, plainValue: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PLUGIN_SAVE_SECRET, pluginId, fieldKey, plainValue),
+  clearPluginSecret: (pluginId: string, fieldKey: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PLUGIN_CLEAR_SECRET, pluginId, fieldKey),
+  reloadPlugin: (pluginId: string) => ipcRenderer.invoke(IPC_CHANNELS.PLUGIN_RELOAD, pluginId),
+  restartPluginWorker: () => ipcRenderer.invoke(IPC_CHANNELS.PLUGIN_RESTART_WORKER),
+  uninstallPlugin: (pluginId: string, removeDataDir?: boolean) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PLUGIN_UNINSTALL, pluginId, removeDataDir),
+  getPluginLogs: (pluginId: string) => ipcRenderer.invoke(IPC_CHANNELS.PLUGIN_GET_LOGS, pluginId),
+  openPluginsDir: () => ipcRenderer.invoke(IPC_CHANNELS.PLUGIN_OPEN_DIR),
+  getLivePluginOverlays: () => ipcRenderer.invoke(IPC_CHANNELS.PLUGIN_GET_LIVE_OVERLAYS),
+  getLivePluginBadges: () => ipcRenderer.invoke(IPC_CHANNELS.PLUGIN_GET_LIVE_BADGES),
 
   onMarketStateUpdated: (listener: (state: MarketDashboardState) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, state: MarketDashboardState) => {
@@ -205,6 +236,36 @@ const api: PreloadApi = {
     ipcRenderer.on(IPC_CHANNELS.UPDATE_STATE_UPDATED, handler);
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.UPDATE_STATE_UPDATED, handler);
+    };
+  },
+
+  onPluginStateUpdated: (listener: (snapshot: PluginManagerSnapshot) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, snapshot: PluginManagerSnapshot) => {
+      listener(snapshot);
+    };
+    ipcRenderer.on(IPC_CHANNELS.PLUGIN_STATE_UPDATED, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.PLUGIN_STATE_UPDATED, handler);
+    };
+  },
+
+  onPluginOverlaysUpdated: (listener: (payload: LivePluginOverlaysPayload) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: LivePluginOverlaysPayload) => {
+      listener(payload);
+    };
+    ipcRenderer.on(IPC_CHANNELS.PLUGIN_OVERLAYS_UPDATED, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.PLUGIN_OVERLAYS_UPDATED, handler);
+    };
+  },
+
+  onPluginBadgesUpdated: (listener: (payload: LivePluginBadgesPayload) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: LivePluginBadgesPayload) => {
+      listener(payload);
+    };
+    ipcRenderer.on(IPC_CHANNELS.PLUGIN_BADGES_UPDATED, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.PLUGIN_BADGES_UPDATED, handler);
     };
   },
 };

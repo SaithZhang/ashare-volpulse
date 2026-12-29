@@ -115,7 +115,7 @@ export function buildThresholdRuleKey(
   return `${normalizedSymbol}:${ruleType}:${formatRuleKeyNumber(thresholdDisplayValue, maxDecimals)}`;
 }
 
-/** 判断告警事件是否属于阈值提醒（显式白名单，避免误吞 FUSION_BUY/FUSION_SELL 等扩展类型） */
+/** 判断告警事件是否属于阈值提醒（显式白名单，避免误吞 做 T 和插件等扩展类型） */
 export function isThresholdAlertEventType(
   eventType: AlertEventType | null | undefined
 ): eventType is ThresholdAlertRuleType {

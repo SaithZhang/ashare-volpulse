@@ -27,11 +27,12 @@
   - `thresholdAlertEngine.ts`：两市累计成交额里程碑、两市全天预测高低（`10:00` 解禁，区分开盘前在线观察与 `10:00` 后中途启动/热改）、受管指数与自选股价格上破/下破（最多 4 位小数兼容 ETF/LOF）及涨跌幅阈值提醒；确定性 `ruleKey` 当日单次状态机（`UNSEEN → ARMED → TRIGGERED / SATISFIED`）、盘中重启水合与连续竞价守卫。
 - **主进程（`src/main/`）**：
   - **行情调度（`scheduler/`）**：盘中高频批量快照与分时补齐、自适应指数退避、主备切源恢复探测、盘后收盘集合竞价（`15:00:15` 与 `15:02:00`）终态校准，以及新落盘通知。
-  - **独立复盘回放（`replay/`）**：`DayReplayEngine` 负责逐帧推演并支持命令行 `--replay`；`InteractiveReplayController` 一次性预计算 `09:25 → 15:00` 全天 241 帧快照，支持毫秒级确定性 `Seek`、倍速播放、临时参数试调与一键应用至实盘；与实盘轮询、HUD、实盘 `alert_events` 及系统通知完全隔离。
+  - **独立复盘回放（`replay/`）**：`DayReplayEngine` 负责逐帧推演并支持命令行 `--replay`；`InteractiveReplayController` 一次性预计算 `09:25 → 15:00` 全天 241 帧快照，支持毫秒级确定性 `Seek`、倍速播放、临时参数试调与一键应用至实盘，并支持防前视（anti-look-ahead）插件分钟级近似回测与 `computeGeneration` 竞态保护；与实盘轮询、HUD、实盘 `alert_events` 及系统通知完全隔离。
+  - **单文件 JS 插件系统（`plugins/`、`storage/pluginSecretStore.ts`）**：采用 Electron `utilityProcess` 独立子进程（`out/main/pluginWorker.js`，懒启动）与 `PluginWorkerTransport` 抽象实现稳定性隔离（非安全沙箱），支持两阶段防 TOCTOU 源码预览确认导入、一次性短生命周期校验子进程、本地文件 SHA-256 篡改确认、单插件 150ms 连续 3 次熔断与 500ms 死循环看门狗自动重启摘除、实盘 0ms 非阻塞单飞评估、独立增量 `PLUGIN_OVERLAYS_UPDATED`（仅详情窗）/`PLUGIN_BADGES_UPDATED` 推送，以及 `plugin-secrets.enc` 独立 `safeStorage` 加密与日志 `[REDACTED]` 脱敏（协议见 [`docs/plugin-sdk/volpulse-plugin.d.ts`](plugin-sdk/volpulse-plugin.d.ts) 与 [`docs/PLUGIN_GUIDE.md`](PLUGIN_GUIDE.md)）。
   - **桌面窗口与托盘（`windows/`、`tray/`、`alerts/`、`cleanup/`）**：双态悬浮窗与全局界面缩放管理（支持 `85%–150%` 原生 `setZoomFactor` 全局缩放并联动窗口边界；标准模式按基准 `340×360`–`720×960` 随倍率动态调整边界并支持自由缩放与防抖持久化，极简模式按基准 `320×212` 随倍率等比联动防裁切；Windows 下详情浮层打开时驻留任务栏、收起或老板键隐藏后不残留，HUD 保持不占任务栏）、系统托盘生命周期加固（`TaskbarCreated` 自动恢复与无托盘兜底）、全局老板键、多通道告警派发，以及跨平台应用内全量卸载清理。
 - **渲染进程（`src/renderer/`）**：
   - `hud/`：暗色半透明紧凑 HUD（标准模式 / 极简模式），遵循 A 股红涨绿跌视觉规范。
-  - `detail/`：详情浮层窗口，包含「分时能量」双图、`ReplayConsolePanel` 独立「复盘回放」控制台、「自选股」管理（含单股急缩放覆写与价格/涨跌幅阈值配置）、「异动事件流」（多态类型徽章/筛选与已读未读管理）与「设置」页（含独立「阈值提醒」配置区块）。
+  - `detail/`：详情浮层窗口，包含「分时能量」双图（含插件叠加线/参考线/点位标注）、`ReplayConsolePanel` 独立「复盘回放」控制台（含可折叠「插件回放」调参面板）、「自选股」管理（含单股急缩放覆写与价格/涨跌幅阈值配置）、「异动事件流」（多态急缩放/阈值/插件信号筛选与已读未读管理）与「设置」页（含独立「阈值提醒」与「插件扩展」管理子页）。
   - `audio/`：基于 Web Audio 的急放 / 急缩 / 阈值提醒区分短提示音（支持实盘静音与回放独立静音开关）。
 
 ---
@@ -119,11 +120,15 @@ ashare-volpulse/
 ├── docs/
 │   ├── USER_GUIDE.md             # 面向终端用户的完整功能使用说明
 │   ├── CUSTOM_PROVIDER.md        # 自定义 HTTP 数据源（v1）开发者接入文档
+│   ├── PLUGIN_GUIDE.md           # 单文件 JS 插件系统（v1）开发者指南与示例
+│   ├── plugin-sdk/               # 零依赖插件 TypeScript 类型定义（volpulse-plugin.d.ts）
 │   ├── ARCHITECTURE.md           # 本文档（技术栈、算法口径、数据源与开发指南）
 │   ├── PLAN.md                   # 权威实施计划、领域规范与数学公式
 │   ├── DATA_SOURCES.md           # 数据源实测调研、口径核验与限流预算
 │   ├── images/                   # 功能界面截图
 │   └── specs/                    # 分阶段 Spec 与独立 Feature Spec
+├── examples/
+│   └── plugins/                  # 官方单文件 JS 示例插件（VWAP 做T、飞书告警转发）
 ├── scripts/
 │   ├── ensure-electron.mjs       # 启动前自动校验并经镜像补全 Electron 二进制（防 Error: Electron uninstall）
 │   ├── spike-data-sources.mjs    # 数据源可用性与限流探针脚本
@@ -131,20 +136,21 @@ ashare-volpulse/
 │   ├── package-app.mjs           # Windows / macOS 双端打包脚本
 │   └── extract-changelog.mjs     # 从 CHANGELOG.md 提取 Release 说明脚本
 ├── src/
-│   ├── shared/                   # 共享类型、IPC 契约、常量、图表数据构建、序列守卫
+│   ├── shared/                   # 共享类型、IPC 契约、常量、图表数据构建、序列守卫、插件协议/净化器/数学 helpers
 │   ├── core/                     # 纯 TypeScript 领域引擎（时钟、聚合、量能预测、告警）
 │   ├── main/                     # Electron 主进程
 │   │   ├── providers/            # 腾讯 / 新浪 / 东财 / 同花顺 / 自定义 HTTP 适配器
-│   │   ├── scheduler/            # 自适应分层轮询与容错调度器
+│   │   ├── plugins/              # 独立插件子进程（实盘常驻 + 回放按需）、防 TOCTOU 导入、信号门控与看门狗宿主
+│   │   ├── scheduler/            # 自适应分层轮询与非阻塞单飞插件调度器
 │   │   ├── replay/               # 全天回放引擎（--replay）与独立回放控制器（InteractiveReplayController）
-│   │   ├── storage/              # node:sqlite 持久层、配置/自选股服务、异步 safeStorage 密钥库
+│   │   ├── storage/              # node:sqlite 持久层、配置/自选股服务、异步 safeStorage 密钥库与插件密钥库
 │   │   ├── windows/              # HUD / 详情浮层几何定位与双态窗口管理
 │   │   ├── tray/                 # 动态系统托盘（含容错重试）与全局老板键管理
-│   │   ├── alerts/               # 多通道告警派发器（落库 + 系统通知 + IPC）
-│   │   └── cleanup/              # 跨平台应用内全量卸载清理（快捷方式、注册表、SQLite 与 userData）
+│   │   ├── alerts/               # 多通道告警派发器（落库 + 系统通知 + IPC + 插件 onAlert 转发）
+│   │   └── cleanup/              # 跨平台应用内全量卸载清理（快捷方式、注册表、SQLite、插件目录与 userData）
 │   ├── preload/                  # contextBridge 类型安全桥接
-│   └── renderer/                 # React + ECharts 渲染进程（HUD、详情双图、回放控制台、提示音）
-├── tests/                        # Vitest 单元测试（core / providers / scheduler / storage / shell / replay / renderer / scripts）
+│   └── renderer/                 # React + ECharts 渲染进程（HUD、详情双图、回放控制台、插件设置页、提示音）
+├── tests/                        # Vitest 单元测试（core / providers / scheduler / storage / shell / replay / main / shared / renderer / scripts）
 ├── electron-builder.yml          # Windows / macOS 打包配置
 └── package.json
 ```

@@ -1,7 +1,9 @@
 import {
   DEFAULT_FUSION_STRATEGY_CONFIG,
+  getElapsedSecondsInMinute,
   getMarketPhase,
   getShanghaiParts,
+  timestampToMinuteIndex,
   type AlertRuleConfig,
   type BaselineMode,
   type EnergyEngineConfig,
@@ -11,11 +13,23 @@ import {
   CORE_INDEX_SYMBOLS,
   DEFAULT_RETENTION_TRADING_DAYS,
   FUSION_REQUIRED_INDEX_SYMBOLS,
+  MARKET_TOTAL_SYMBOL,
   normalizeEnabledCoreIndices,
   normalizeEnabledOptionalIndices,
   type CoreIndexSymbol,
   type OptionalIndexSymbol,
 } from '../../shared/constants';
+import {
+  mapBarToPluginBarPoint,
+  mapDashboardToPluginMarketSummary,
+  mapMarketTotalBarToPluginPoint,
+  mapMetricsToPluginEnergyMetricsView,
+  mapQuoteToPluginQuoteView,
+} from '../../shared/pluginDtoMapper';
+import type {
+  LivePluginBadgesPayload,
+  LivePluginOverlaysPayload,
+} from '../../shared/pluginTypes';
 import type {
   AlertEventInput,
   CollectorMode,
@@ -28,6 +42,11 @@ import type {
   TickerSearchResult,
   WatchlistItemRow,
 } from '../../shared/types';
+import type {
+  PluginHost,
+  WorkerLiveFrameInput,
+  WorkerSyncBarsPayload,
+} from '../plugins';
 import type { CustomHttpProvider, HithinkProvider, MarketDataProvider, SleepLike } from '../providers';
 import { DEFAULT_CUSTOM_HTTP_PROVIDER_CONFIG } from '../storage/customProviderSettingsStore';
 import type { AppDatabase } from '../storage/database';
@@ -79,6 +98,12 @@ export interface PollingSchedulerOptions {
   onAlertTriggered?: (event: AlertEventInput) => void;
   /** 新增/补齐分钟分时或竞价快照落盘后的通知回调（供独立复盘回放按需刷新缓存） */
   onRecordedDataUpdated?: (tradeDates: readonly string[]) => void;
+  /** 可选单文件插件宿主（非阻塞异步单飞评估，未传或无启用插件时 0 开销） */
+  pluginHost?: PluginHost;
+  /** 插件分时叠加层增量推送（仅发详情浮层，严禁广播给 HUD） */
+  onPluginOverlaysUpdated?: (payload: LivePluginOverlaysPayload) => void;
+  /** 插件轻量状态胶囊增量推送（发详情浮层与 HUD） */
+  onPluginBadgesUpdated?: (payload: LivePluginBadgesPayload) => void;
 }
 
 /**
@@ -97,7 +122,25 @@ export class PollingScheduler {
   private readonly hithink: HithinkProvider;
   private readonly nowFn: () => number;
   private readonly onStateUpdate?: (state: MarketDashboardState) => void;
+  private readonly onAlertTriggered?: (event: AlertEventInput) => void;
   private readonly onRecordedDataUpdated?: (tradeDates: readonly string[]) => void;
+  private readonly pluginHost?: PluginHost;
+  private readonly onPluginOverlaysUpdated?: (payload: LivePluginOverlaysPayload) => void;
+  private readonly onPluginBadgesUpdated?: (payload: LivePluginBadgesPayload) => void;
+
+  private alertsEnabled = true;
+  private indexThresholds: ManagedIndexThresholdMap = {};
+  private pluginEvalInFlight = false;
+  private pendingPluginEval: {
+    state: MarketDashboardState;
+    watchlistItems: readonly WatchlistItemRow[];
+    nowMs: number;
+    barsDirty: boolean;
+  } | null = null;
+  private lastPluginBarsSyncedDate: string | null = null;
+  private lastPluginSyncedSymbolsSignature = '';
+  private latestPluginOverlays: LivePluginOverlaysPayload | null = null;
+  private latestPluginBadges: LivePluginBadgesPayload | null = null;
 
   private readonly store = createSchedulerMarketStore();
   private readonly dirtyRecordedDates = new Set<string>();
@@ -141,8 +184,14 @@ export class PollingScheduler {
     this.hithink = options.hithinkProvider;
     this.nowFn = options.nowFn ?? (() => Date.now());
     this.onStateUpdate = options.onStateUpdate;
+    this.onAlertTriggered = options.onAlertTriggered;
     this.onRecordedDataUpdated = options.onRecordedDataUpdated;
     this.fusionEnabled = options.fusionStrategy?.enabled ?? DEFAULT_FUSION_STRATEGY_CONFIG.enabled;
+    this.pluginHost = options.pluginHost;
+    this.onPluginOverlaysUpdated = options.onPluginOverlaysUpdated;
+    this.onPluginBadgesUpdated = options.onPluginBadgesUpdated;
+    this.alertsEnabled = options.alertConfig?.enabled ?? true;
+    this.indexThresholds = options.indexThresholds ? { ...options.indexThresholds } : {};
 
     const effective = this.resolveEffectiveProviders(this.customProviderConfig);
     const isStopped = (): boolean => this.stopped;
@@ -256,6 +305,14 @@ export class PollingScheduler {
     return this.latestState;
   }
 
+  getLatestPluginOverlays(): LivePluginOverlaysPayload | null {
+    return this.latestPluginOverlays;
+  }
+
+  getLatestPluginBadges(): LivePluginBadgesPayload | null {
+    return this.latestPluginBadges;
+  }
+
   updatePollingInterval(intervalSec: number): void {
     this.failover.updateConfiguredInterval(intervalSec);
     this.configRevision += 1;
@@ -275,6 +332,9 @@ export class PollingScheduler {
   }
 
   updateAlertConfig(next: Partial<AlertRuleConfig>): void {
+    if (typeof next.enabled === 'boolean') {
+      this.alertsEnabled = next.enabled;
+    }
     this.stateBuilder.updateAlertConfig(next);
     this.configRevision += 1;
   }
@@ -285,6 +345,7 @@ export class PollingScheduler {
   }
 
   updateIndexThresholds(next: ManagedIndexThresholdMap | null | undefined): void {
+    this.indexThresholds = next ? { ...next } : {};
     this.stateBuilder.updateIndexThresholds(next);
     this.configRevision += 1;
   }
@@ -623,6 +684,38 @@ export class PollingScheduler {
     if (displayDateChanged) {
       this.stateBuilder.resetAlertContextForDate(displayDate);
     }
+
+    // 跨日或基线日切换时重置插件分时同步状态、丢弃前日待评估帧并清空前端残留叠加层/胶囊
+    const hadPluginUi = Boolean(
+      (this.latestPluginOverlays &&
+        (Object.keys(this.latestPluginOverlays.bySymbol).length > 0 ||
+          this.latestPluginOverlays.stale)) ||
+        (this.latestPluginBadges &&
+          (Object.keys(this.latestPluginBadges.bySymbol).length > 0 ||
+            this.latestPluginBadges.stale))
+    );
+    this.pendingPluginEval = null;
+    this.lastPluginBarsSyncedDate = null;
+    this.lastPluginSyncedSymbolsSignature = '';
+    this.latestPluginOverlays = null;
+    this.latestPluginBadges = null;
+    if (hadPluginUi && !this.stopped) {
+      const ts = this.nowFn();
+      const emptyOverlays: LivePluginOverlaysPayload = {
+        tradeDate: displayDate,
+        asOfTimestampMs: ts,
+        stale: false,
+        bySymbol: {},
+      };
+      const emptyBadges: LivePluginBadgesPayload = {
+        tradeDate: displayDate,
+        asOfTimestampMs: ts,
+        stale: false,
+        bySymbol: {},
+      };
+      this.onPluginOverlaysUpdated?.(emptyOverlays);
+      this.onPluginBadgesUpdated?.(emptyBadges);
+    }
   }
 
   private buildStoppedFallbackState(): MarketDashboardState {
@@ -737,9 +830,360 @@ export class PollingScheduler {
     this.lastTickConfigRevision = tickConfigRev;
     this.latestState = state;
     if (!this.stopped) {
+      // 标准行情推送与内置告警 100% 同步立即完成（0ms 零阻塞等待插件）
       this.onStateUpdate?.(state);
+      // 后台异步单飞合并触发插件帧评估
+      this.enqueueNonBlockingPluginEval(state, watchlistItems, nowMs, this.dirtyRecordedDates.size > 0);
     }
     return state;
+  }
+
+  private enqueueNonBlockingPluginEval(
+    state: MarketDashboardState,
+    watchlistItems: readonly WatchlistItemRow[],
+    nowMs: number,
+    barsDirty: boolean
+  ): void {
+    if (!this.pluginHost || this.stopped) return;
+    if (this.pluginHost.getActiveLivePluginIds().length === 0) {
+      const hasCachedOverlays = Boolean(
+        this.latestPluginOverlays &&
+          (Object.keys(this.latestPluginOverlays.bySymbol).length > 0 ||
+            this.latestPluginOverlays.stale)
+      );
+      const hasCachedBadges = Boolean(
+        this.latestPluginBadges &&
+          (Object.keys(this.latestPluginBadges.bySymbol).length > 0 ||
+            this.latestPluginBadges.stale)
+      );
+      if (hasCachedOverlays || hasCachedBadges) {
+        const emptyOverlays: LivePluginOverlaysPayload = {
+          tradeDate: state.status.tradeDate,
+          asOfTimestampMs: nowMs,
+          stale: false,
+          bySymbol: {},
+        };
+        const emptyBadges: LivePluginBadgesPayload = {
+          tradeDate: state.status.tradeDate,
+          asOfTimestampMs: nowMs,
+          stale: false,
+          bySymbol: {},
+        };
+        this.latestPluginOverlays = emptyOverlays;
+        this.latestPluginBadges = emptyBadges;
+        this.onPluginOverlaysUpdated?.(emptyOverlays);
+        this.onPluginBadgesUpdated?.(emptyBadges);
+      }
+      return;
+    }
+
+    if (this.pluginEvalInFlight) {
+      // 单飞合并：仅保留最新待评估帧，绝不堆积队列
+      this.pendingPluginEval = {
+        state,
+        watchlistItems,
+        nowMs,
+        barsDirty: barsDirty || Boolean(this.pendingPluginEval?.barsDirty),
+      };
+      return;
+    }
+
+    this.pluginEvalInFlight = true;
+    void this.runPluginEvalFrame(state, watchlistItems, nowMs, barsDirty)
+      .catch(() => {
+        // 防御性吞掉意外未捕获异常，绝不影响主看盘定时轮询
+      })
+      .finally(() => {
+        this.pluginEvalInFlight = false;
+        if (this.pendingPluginEval && !this.stopped) {
+          const next = this.pendingPluginEval;
+          this.pendingPluginEval = null;
+          this.enqueueNonBlockingPluginEval(next.state, next.watchlistItems, next.nowMs, next.barsDirty);
+        }
+      });
+  }
+
+  private buildPluginSyncBarsPayload(state: MarketDashboardState): WorkerSyncBarsPayload {
+    const bySymbol: Record<
+      string,
+      {
+        todaySeries: ReturnType<typeof mapBarToPluginBarPoint>[];
+        prevSeries: ReturnType<typeof mapBarToPluginBarPoint>[];
+        auctionTurnoverCny: number | null;
+        prevAuctionTurnoverCny: number | null;
+        prevFullDayTurnoverCny: number | null;
+      }
+    > = {};
+
+    for (const item of [...state.indices, ...state.watchlist]) {
+      bySymbol[item.symbol] = {
+        todaySeries: item.todaySeries.map(mapBarToPluginBarPoint),
+        prevSeries: item.prevSeries.map(mapBarToPluginBarPoint),
+        auctionTurnoverCny: item.auctionTurnover,
+        prevAuctionTurnoverCny: item.prevAuctionTurnover,
+        prevFullDayTurnoverCny: item.prevFullDayTurnover,
+      };
+    }
+
+    return {
+      tradeDate: state.status.tradeDate,
+      prevTradeDate: state.status.prevTradeDate,
+      bySymbol,
+      marketTotal: {
+        todaySeries: state.marketTotal.todaySeries.map(mapMarketTotalBarToPluginPoint),
+        prevSeries: state.marketTotal.prevSeries.map(mapMarketTotalBarToPluginPoint),
+        auctionTurnoverCny: state.marketTotal.auctionTurnover,
+        prevAuctionTurnoverCny: state.marketTotal.prevAuctionTurnover,
+        prevFullDayTurnoverCny: state.marketTotal.prevFullDayTurnover,
+      },
+    };
+  }
+
+  private buildWorkerLiveFrame(state: MarketDashboardState, nowMs: number): WorkerLiveFrameInput {
+    const phase = state.status.phase;
+    const isContinuousTrading = phase === 'MORNING_SESSION' || phase === 'AFTERNOON_SESSION';
+    const rawMinuteIndex = isContinuousTrading ? timestampToMinuteIndex(nowMs) : null;
+    const fallbackMinuteIndex =
+      state.marketTotal.metrics?.minuteIndex ??
+      state.indices[0]?.metrics?.minuteIndex ??
+      null;
+    const minuteIndex =
+      phase === 'OPEN_AUCTION' || phase === 'AUCTION_GAP'
+        ? null
+        : rawMinuteIndex ?? fallbackMinuteIndex;
+    const slotIndex =
+      minuteIndex !== null && minuteIndex >= 0 && minuteIndex <= 239 ? minuteIndex + 1 : 0;
+    const elapsedSeconds = isContinuousTrading
+      ? (getElapsedSecondsInMinute(nowMs) ?? 60)
+      : 60;
+
+    return {
+      phase,
+      isContinuousTrading,
+      stale: Boolean(state.status.stale),
+      tradeDate: state.status.tradeDate,
+      prevTradeDate: state.status.prevTradeDate,
+      minuteIndex,
+      slotIndex,
+      elapsedSeconds,
+      timestampMs: nowMs,
+      marketTotal: {
+        name: state.marketTotal.name,
+        cumTurnoverCny: state.marketTotal.cumTurnover,
+        shTurnoverCny: state.marketTotal.shTurnover,
+        szTurnoverCny: state.marketTotal.szTurnover,
+        auctionTurnoverCny: state.marketTotal.auctionTurnover,
+        prevAuctionTurnoverCny: state.marketTotal.prevAuctionTurnover,
+        prevFullDayTurnoverCny: state.marketTotal.prevFullDayTurnover,
+        metrics: state.marketTotal.metrics
+          ? mapMetricsToPluginEnergyMetricsView(state.marketTotal.metrics)
+          : null,
+        degraded: state.marketTotal.degraded,
+      },
+      indices: state.indices.map((item) => ({
+        symbol: item.symbol,
+        name: item.name,
+        isIndex: true,
+        quote: item.quote ? mapQuoteToPluginQuoteView(item.quote) : null,
+        metrics: item.metrics ? mapMetricsToPluginEnergyMetricsView(item.metrics) : null,
+        degraded: item.degraded,
+        auctionTurnoverCny: item.auctionTurnover,
+        prevAuctionTurnoverCny: item.prevAuctionTurnover,
+        prevFullDayTurnoverCny: item.prevFullDayTurnover,
+      })),
+      watchlist: state.watchlist.map((item) => ({
+        symbol: item.symbol,
+        name: item.name,
+        isIndex: false,
+        quote: item.quote ? mapQuoteToPluginQuoteView(item.quote) : null,
+        metrics: item.metrics ? mapMetricsToPluginEnergyMetricsView(item.metrics) : null,
+        degraded: item.degraded,
+        auctionTurnoverCny: item.auctionTurnover,
+        prevAuctionTurnoverCny: item.prevAuctionTurnover,
+        prevFullDayTurnoverCny: item.prevFullDayTurnover,
+      })),
+    };
+  }
+
+  private async runPluginEvalFrame(
+    state: MarketDashboardState,
+    watchlistItems: readonly WatchlistItemRow[],
+    nowMs: number,
+    barsDirty: boolean
+  ): Promise<void> {
+    if (!this.pluginHost || this.stopped) return;
+
+    const tradeDate = state.status.tradeDate;
+    const symbolsSig = [
+      `MT:${state.marketTotal.todaySeries.length}:${state.marketTotal.prevSeries.length}`,
+      ...state.indices.map((i) => `${i.symbol}:${i.todaySeries.length}:${i.prevSeries.length}`),
+      ...state.watchlist.map((w) => `${w.symbol}:${w.todaySeries.length}:${w.prevSeries.length}`),
+    ].join('|');
+    if (
+      barsDirty ||
+      this.lastPluginBarsSyncedDate !== tradeDate ||
+      symbolsSig !== this.lastPluginSyncedSymbolsSignature
+    ) {
+      this.pluginHost.syncBars(this.buildPluginSyncBarsPayload(state));
+      this.lastPluginBarsSyncedDate = tradeDate;
+      this.lastPluginSyncedSymbolsSignature = symbolsSig;
+    }
+    this.pluginHost.updateMarketSummary(mapDashboardToPluginMarketSummary(state));
+
+    const frame = this.buildWorkerLiveFrame(state, nowMs);
+    const evalRes = await this.pluginHost.evaluateLiveFrame(frame);
+    if (this.stopped) return;
+
+    // 将跨插件全局截断告警（12 条曲线 / 3 个胶囊）写入插件日志避免静默丢失
+    if (evalRes.warnings.length > 0) {
+      const globalTruncationWarnings = evalRes.warnings.filter(
+        (w) => w.includes('全局上限') || w.includes('跨插件')
+      );
+      if (globalTruncationWarnings.length > 0) {
+        this.pluginHost.recordCrossPluginWarnings(globalTruncationWarnings);
+      }
+    }
+
+    // 超时或子进程重启期间：保留上一帧叠加层与胶囊，显式标为 stale: true
+    if (evalRes.timedOut || evalRes.stale) {
+      const staleOverlays: LivePluginOverlaysPayload = {
+        tradeDate,
+        asOfTimestampMs: this.latestPluginOverlays?.asOfTimestampMs ?? nowMs,
+        stale: true,
+        bySymbol: this.latestPluginOverlays?.bySymbol ?? {},
+      };
+      const staleBadges: LivePluginBadgesPayload = {
+        tradeDate,
+        asOfTimestampMs: this.latestPluginBadges?.asOfTimestampMs ?? nowMs,
+        stale: true,
+        bySymbol: this.latestPluginBadges?.bySymbol ?? {},
+      };
+      this.latestPluginOverlays = staleOverlays;
+      this.latestPluginBadges = staleBadges;
+      this.onPluginOverlaysUpdated?.(staleOverlays);
+      this.onPluginBadgesUpdated?.(staleBadges);
+      return;
+    }
+
+    // 派发经守卫与 PluginSignalGate 校验通过的实盘插件信号
+    if (
+      state.status.mode === 'LIVE' &&
+      this.alertsEnabled &&
+      !state.status.stale &&
+      tradeDate &&
+      evalRes.signals.length > 0
+    ) {
+      const watchlistMap = new Map(watchlistItems.map((w) => [w.symbol.toUpperCase(), w]));
+      const indexMap = new Map(state.indices.map((i) => [i.symbol.toUpperCase(), i]));
+      const symbolNameMap = new Map<string, string>([
+        [MARKET_TOTAL_SYMBOL, state.marketTotal.name],
+        ...state.indices.map((i) => [i.symbol.toUpperCase(), i.name] as const),
+        ...state.watchlist.map((w) => [w.symbol.toUpperCase(), w.name] as const),
+      ]);
+
+      const isAuctionPhase =
+        frame.phase === 'OPEN_AUCTION' || frame.phase === 'AUCTION_GAP';
+
+      for (const sig of evalRes.signals) {
+        const manifest = this.pluginHost.getManifest(sig.pluginId);
+        const allowAuction = Boolean(manifest?.allowAuctionSignals);
+        const isAuctionSignal = !frame.isContinuousTrading && isAuctionPhase && allowAuction;
+
+        if (!frame.isContinuousTrading && !isAuctionSignal) {
+          continue;
+        }
+
+        // 标的级提醒开关守卫
+        const upperSym = sig.symbol.toUpperCase();
+        if (upperSym !== MARKET_TOTAL_SYMBOL) {
+          if (indexMap.has(upperSym)) {
+            const idxRule = this.indexThresholds[upperSym as keyof ManagedIndexThresholdMap];
+            if (idxRule?.enabled === false) continue;
+          } else {
+            const wl = watchlistMap.get(upperSym);
+            if (!wl || !wl.alertEnabled) continue;
+          }
+        }
+
+        // 若为 09:25 集合竞价信号，校验该标的具备有效竞价锚点
+        if (isAuctionSignal) {
+          let hasAuctionAnchor = false;
+          if (upperSym === MARKET_TOTAL_SYMBOL) {
+            hasAuctionAnchor =
+              state.marketTotal.auctionTurnover !== null && state.marketTotal.auctionTurnover > 0;
+          } else {
+            const targetSnap =
+              state.indices.find((i) => i.symbol.toUpperCase() === upperSym) ??
+              state.watchlist.find((w) => w.symbol.toUpperCase() === upperSym);
+            hasAuctionAnchor =
+              targetSnap !== undefined &&
+              targetSnap.auctionTurnover !== null &&
+              targetSnap.auctionTurnover > 0;
+          }
+          if (!hasAuctionAnchor) continue;
+        }
+
+        const gateDecision = this.pluginHost.signalGate.evaluate(sig, nowMs);
+        if (!gateDecision.allowed) {
+          if (
+            gateDecision.reason === 'rate_limit_window' ||
+            gateDecision.reason === 'rate_limit_day'
+          ) {
+            const reasonLabel =
+              gateDecision.reason === 'rate_limit_window'
+                ? '触发 60 秒窗口限流上限'
+                : '触发单日告警总数上限';
+            this.pluginHost.recordHostWarning(
+              sig.pluginId,
+              `信号 ${sig.symbol}/${sig.signalKey} 被宿主门控拦截：${reasonLabel}`,
+              'LIVE'
+            );
+          }
+          continue;
+        }
+
+        const event: AlertEventInput = {
+          symbol: upperSym,
+          name: symbolNameMap.get(upperSym) ?? upperSym,
+          tradeDate,
+          minuteIndex: isAuctionSignal ? -1 : (frame.minuteIndex ?? 0),
+          eventType: 'PLUGIN_SIGNAL',
+          direction: null,
+          slope: null,
+          windowMultiple: null,
+          cumRatio: null,
+          ruleKey: gateDecision.ruleKey,
+          thresholdMeta: null,
+          pluginMeta: {
+            pluginId: sig.pluginId,
+            pluginName: sig.pluginName,
+            tag: sig.tag,
+            tone: sig.tone,
+            chartMarker: sig.chartMarker,
+          },
+          message: sig.message,
+          createdAt: nowMs,
+        };
+        this.onAlertTriggered?.(event);
+      }
+    }
+
+    const nextOverlays: LivePluginOverlaysPayload = {
+      tradeDate,
+      asOfTimestampMs: nowMs,
+      stale: false,
+      bySymbol: evalRes.overlaysBySymbol,
+    };
+    const nextBadges: LivePluginBadgesPayload = {
+      tradeDate,
+      asOfTimestampMs: nowMs,
+      stale: false,
+      bySymbol: evalRes.badgesBySymbol,
+    };
+    this.latestPluginOverlays = nextOverlays;
+    this.latestPluginBadges = nextBadges;
+    this.onPluginOverlaysUpdated?.(nextOverlays);
+    this.onPluginBadgesUpdated?.(nextBadges);
   }
 
   private async pollAndIngestSnapshots(

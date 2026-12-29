@@ -1,7 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { DEFAULT_RETENTION_TRADING_DAYS } from '../../shared/constants';
+import {
+  DEFAULT_RETENTION_TRADING_DAYS,
+  PLUGIN_RULE_KEY_PREFIX,
+} from '../../shared/constants';
+import type {
+  InstalledPluginRecord,
+  PluginAlertMeta,
+  PluginModuleFormat,
+} from '../../shared/pluginTypes';
 import type {
   AlertDirection,
   AlertEventInput,
@@ -105,6 +113,7 @@ export class AppDatabase {
         rule_key TEXT,
         threshold_meta_json TEXT,
         fusion_meta_json TEXT,
+        plugin_meta_json TEXT,
         message TEXT NOT NULL,
         created_at INTEGER NOT NULL,
         is_read INTEGER NOT NULL DEFAULT 0
@@ -160,11 +169,31 @@ export class AppDatabase {
         rev_entries_today_count INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS installed_plugins (
+        id TEXT PRIMARY KEY,
+        file_name TEXT NOT NULL,
+        module_format TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        replay_enabled INTEGER NOT NULL DEFAULT 1,
+        config_json TEXT NOT NULL DEFAULT '{}',
+        manifest_json TEXT,
+        sha256 TEXT NOT NULL,
+        installed_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
     `);
+
+    const pluginColumns = this.db.prepare('PRAGMA table_info(installed_plugins)').all() as Array<{
+      name: string;
+    }>;
+    if (!pluginColumns.some((col) => col.name === 'manifest_json')) {
+      this.db.exec('ALTER TABLE installed_plugins ADD COLUMN manifest_json TEXT');
+    }
 
     // 兼容旧版数据库平滑幂等迁移：
     // 放宽 alert_events.direction / slope / window_multiple / cum_ratio 为可空，
-    // 补充 event_type（历史记录回填 VOLUME_SLOPE）、rule_key、threshold_meta_json、fusion_meta_json 与 is_read，
+    // 补充 event_type（历史记录回填 VOLUME_SLOPE）、rule_key、threshold_meta_json、fusion_meta_json、plugin_meta_json 与 is_read，
     // 事务内重建表并严格保留原 id 与全部历史记录。
     const alertColumns = this.db.prepare('PRAGMA table_info(alert_events)').all() as Array<{
       name: string;
@@ -190,6 +219,9 @@ export class AppDatabase {
         ? 'threshold_meta_json'
         : 'NULL';
       const selectFusionMeta = alertColMap.has('fusion_meta_json') ? 'fusion_meta_json' : 'NULL';
+      const selectPluginMeta = alertColMap.has('plugin_meta_json')
+        ? 'plugin_meta_json'
+        : 'NULL';
       const selectIsRead = alertColMap.has('is_read') ? 'COALESCE(is_read, 0)' : '0';
 
       this.runInTransaction(() => {
@@ -224,6 +256,7 @@ export class AppDatabase {
             rule_key TEXT,
             threshold_meta_json TEXT,
             fusion_meta_json TEXT,
+            plugin_meta_json TEXT,
             message TEXT NOT NULL,
             created_at INTEGER NOT NULL,
             is_read INTEGER NOT NULL DEFAULT 0
@@ -231,12 +264,12 @@ export class AppDatabase {
           INSERT INTO alert_events_migrated (
             id, symbol, name, trade_date, minute_index, event_type,
             direction, slope, window_multiple, cum_ratio,
-            rule_key, threshold_meta_json, fusion_meta_json, message, created_at, is_read
+            rule_key, threshold_meta_json, fusion_meta_json, plugin_meta_json, message, created_at, is_read
           )
           SELECT
             id, symbol, name, trade_date, minute_index, ${selectEventType},
             direction, slope, window_multiple, cum_ratio,
-            ${selectRuleKey}, ${selectThresholdMeta}, ${selectFusionMeta}, message, created_at, ${selectIsRead}
+            ${selectRuleKey}, ${selectThresholdMeta}, ${selectFusionMeta}, ${selectPluginMeta}, message, created_at, ${selectIsRead}
           FROM alert_events;
           DROP TABLE alert_events;
           ALTER TABLE alert_events_migrated RENAME TO alert_events;
@@ -264,6 +297,9 @@ export class AppDatabase {
     } else {
       if (!alertColMap.has('fusion_meta_json')) {
         this.db.exec('ALTER TABLE alert_events ADD COLUMN fusion_meta_json TEXT;');
+      }
+      if (!alertColMap.has('plugin_meta_json')) {
+        this.db.exec('ALTER TABLE alert_events ADD COLUMN plugin_meta_json TEXT;');
       }
       this.db.exec(`
         CREATE INDEX IF NOT EXISTS idx_alert_events_trade_date_rule_key
@@ -684,14 +720,15 @@ export class AppDatabase {
     const eventType: AlertEventType = event.eventType ?? 'VOLUME_SLOPE';
     const thresholdMetaJson = event.thresholdMeta ? JSON.stringify(event.thresholdMeta) : null;
     const fusionMetaJson = event.fusionMeta ? JSON.stringify(event.fusionMeta) : null;
+    const pluginMetaJson = event.pluginMeta ? JSON.stringify(event.pluginMeta) : null;
     const result = this.db
       .prepare(
         `INSERT INTO alert_events (
            symbol, name, trade_date, minute_index, event_type, direction,
-           slope, window_multiple, cum_ratio, rule_key, threshold_meta_json, fusion_meta_json,
+           slope, window_multiple, cum_ratio, rule_key, threshold_meta_json, fusion_meta_json, plugin_meta_json,
            message, created_at
          )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         event.symbol,
@@ -706,6 +743,7 @@ export class AppDatabase {
         event.ruleKey ?? null,
         thresholdMetaJson,
         fusionMetaJson,
+        pluginMetaJson,
         event.message,
         event.createdAt
       );
@@ -719,7 +757,7 @@ export class AppDatabase {
             .prepare(
               `SELECT id, symbol, name, trade_date, minute_index, event_type, direction,
                       slope, window_multiple, cum_ratio, rule_key, threshold_meta_json,
-                      fusion_meta_json, message, created_at, is_read
+                      fusion_meta_json, plugin_meta_json, message, created_at, is_read
                FROM alert_events
                WHERE trade_date = ?
                ORDER BY created_at DESC, id DESC
@@ -730,7 +768,7 @@ export class AppDatabase {
             .prepare(
               `SELECT id, symbol, name, trade_date, minute_index, event_type, direction,
                       slope, window_multiple, cum_ratio, rule_key, threshold_meta_json,
-                      fusion_meta_json, message, created_at, is_read
+                      fusion_meta_json, plugin_meta_json, message, created_at, is_read
                FROM alert_events
                ORDER BY created_at DESC, id DESC
                LIMIT ?`
@@ -750,6 +788,7 @@ export class AppDatabase {
       rule_key: string | null;
       threshold_meta_json: string | null;
       fusion_meta_json: string | null;
+      plugin_meta_json: string | null;
       message: string;
       created_at: number;
       is_read: number;
@@ -772,6 +811,14 @@ export class AppDatabase {
           fusionMeta = null;
         }
       }
+      let pluginMeta: PluginAlertMeta | null = null;
+      if (r.plugin_meta_json) {
+        try {
+          pluginMeta = JSON.parse(r.plugin_meta_json) as PluginAlertMeta;
+        } catch {
+          pluginMeta = null;
+        }
+      }
       return {
         id: r.id,
         symbol: r.symbol,
@@ -786,6 +833,7 @@ export class AppDatabase {
         ruleKey: r.rule_key,
         thresholdMeta,
         fusionMeta,
+        pluginMeta,
         message: r.message,
         createdAt: r.created_at,
         isRead: r.is_read === 1,
@@ -1009,16 +1057,71 @@ export class AppDatabase {
     return Number(result.changes) > 0;
   }
 
-  /** 查询指定交易日已落盘触发的阈值规则 ruleKey 集合（用于主进程启动与切日水合防重复触发） */
+  /**
+   * 内置阈值与做 T 引擎共用的当日去重键，插件单独恢复。
+   */
   getTriggeredRuleKeys(tradeDate: string): string[] {
     const rows = this.db
       .prepare(
         `SELECT DISTINCT rule_key
          FROM alert_events
-         WHERE trade_date = ? AND rule_key IS NOT NULL AND rule_key != ''`
+         WHERE trade_date = ?
+           AND rule_key IS NOT NULL
+           AND rule_key != ''
+           AND rule_key NOT LIKE ?`
       )
-      .all(tradeDate) as Array<{ rule_key: string }>;
+      .all(tradeDate, `${PLUGIN_RULE_KEY_PREFIX}%`) as Array<{ rule_key: string }>;
     return rows.map((r) => r.rule_key);
+  }
+
+  /** 查询指定交易日已落盘触发的插件规则键集合（仅返回 PLUGIN: 前缀键，供 PluginSignalGate 水合） */
+  getTriggeredPluginRuleKeys(tradeDate: string): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT rule_key
+         FROM alert_events
+         WHERE trade_date = ?
+           AND rule_key LIKE ?`
+      )
+      .all(tradeDate, `${PLUGIN_RULE_KEY_PREFIX}%`) as Array<{ rule_key: string }>;
+    return rows.map((r) => r.rule_key);
+  }
+
+  /** 统计指定交易日各插件已触发的 PLUGIN_SIGNAL 数量（用于重启后恢复每日 100 条硬限流计数） */
+  getPluginDailyAlertCounts(tradeDate: string): Record<string, number> {
+    const rows = this.db
+      .prepare(
+        `SELECT plugin_meta_json, rule_key
+         FROM alert_events
+         WHERE trade_date = ? AND event_type = 'PLUGIN_SIGNAL'`
+      )
+      .all(tradeDate) as Array<{ plugin_meta_json: string | null; rule_key: string | null }>;
+
+    const counts: Record<string, number> = {};
+    for (const row of rows) {
+      let pluginId: string | null = null;
+      if (row.plugin_meta_json) {
+        try {
+          const parsed = JSON.parse(row.plugin_meta_json) as { pluginId?: unknown };
+          if (typeof parsed.pluginId === 'string' && parsed.pluginId) {
+            pluginId = parsed.pluginId;
+          }
+        } catch {
+          pluginId = null;
+        }
+      }
+      if (!pluginId && row.rule_key && row.rule_key.startsWith(PLUGIN_RULE_KEY_PREFIX)) {
+        const rest = row.rule_key.slice(PLUGIN_RULE_KEY_PREFIX.length);
+        const colonIdx = rest.indexOf(':');
+        if (colonIdx > 0) {
+          pluginId = rest.slice(0, colonIdx);
+        }
+      }
+      if (pluginId) {
+        counts[pluginId] = (counts[pluginId] ?? 0) + 1;
+      }
+    }
+    return counts;
   }
 
   /** 将指定 ID 的异动事件标记为已读 */
@@ -1072,6 +1175,163 @@ export class AppDatabase {
       result[r.key] = JSON.parse(r.value_json);
     }
     return result;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 7. installed_plugins
+  // ---------------------------------------------------------------------------
+
+  upsertInstalledPlugin(record: InstalledPluginRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO installed_plugins (
+           id, file_name, module_format, enabled, replay_enabled,
+           config_json, manifest_json, sha256, installed_at, updated_at
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           file_name = excluded.file_name,
+           module_format = excluded.module_format,
+           enabled = excluded.enabled,
+           replay_enabled = excluded.replay_enabled,
+           config_json = excluded.config_json,
+           manifest_json = COALESCE(excluded.manifest_json, installed_plugins.manifest_json),
+           sha256 = excluded.sha256,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        record.id,
+        record.fileName,
+        record.moduleFormat,
+        record.enabled ? 1 : 0,
+        record.replayEnabled ? 1 : 0,
+        record.configJson,
+        record.manifestJson ?? null,
+        record.sha256,
+        record.installedAt,
+        record.updatedAt
+      );
+  }
+
+  getInstalledPlugins(): InstalledPluginRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, file_name, module_format, enabled, replay_enabled,
+                config_json, manifest_json, sha256, installed_at, updated_at
+         FROM installed_plugins
+         ORDER BY installed_at ASC, id ASC`
+      )
+      .all() as Array<{
+      id: string;
+      file_name: string;
+      module_format: string;
+      enabled: number;
+      replay_enabled: number;
+      config_json: string;
+      manifest_json: string | null;
+      sha256: string;
+      installed_at: number;
+      updated_at: number;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      fileName: r.file_name,
+      moduleFormat: (r.module_format === 'cjs' ? 'cjs' : 'esm') as PluginModuleFormat,
+      enabled: r.enabled === 1,
+      replayEnabled: r.replay_enabled === 1,
+      configJson: r.config_json,
+      manifestJson: r.manifest_json ?? null,
+      sha256: r.sha256,
+      installedAt: r.installed_at,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  getInstalledPlugin(id: string): InstalledPluginRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT id, file_name, module_format, enabled, replay_enabled,
+                config_json, manifest_json, sha256, installed_at, updated_at
+         FROM installed_plugins
+         WHERE id = ?`
+      )
+      .get(id) as
+      | {
+          id: string;
+          file_name: string;
+          module_format: string;
+          enabled: number;
+          replay_enabled: number;
+          config_json: string;
+          manifest_json: string | null;
+          sha256: string;
+          installed_at: number;
+          updated_at: number;
+        }
+      | undefined;
+
+    if (!row) return null;
+    return {
+      id: row.id,
+      fileName: row.file_name,
+      moduleFormat: (row.module_format === 'cjs' ? 'cjs' : 'esm') as PluginModuleFormat,
+      enabled: row.enabled === 1,
+      replayEnabled: row.replay_enabled === 1,
+      configJson: row.config_json,
+      manifestJson: row.manifest_json ?? null,
+      sha256: row.sha256,
+      installedAt: row.installed_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  updateInstalledPlugin(
+    id: string,
+    patch: {
+      fileName?: string;
+      moduleFormat?: PluginModuleFormat;
+      enabled?: boolean;
+      replayEnabled?: boolean;
+      configJson?: string;
+      manifestJson?: string | null;
+      sha256?: string;
+      updatedAt?: number;
+    }
+  ): boolean {
+    const existing = this.getInstalledPlugin(id);
+    if (!existing) return false;
+
+    const result = this.db
+      .prepare(
+        `UPDATE installed_plugins
+         SET file_name = ?,
+             module_format = ?,
+             enabled = ?,
+             replay_enabled = ?,
+             config_json = ?,
+             manifest_json = ?,
+             sha256 = ?,
+             updated_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        patch.fileName ?? existing.fileName,
+        patch.moduleFormat ?? existing.moduleFormat,
+        (patch.enabled ?? existing.enabled) ? 1 : 0,
+        (patch.replayEnabled ?? existing.replayEnabled) ? 1 : 0,
+        patch.configJson ?? existing.configJson,
+        patch.manifestJson !== undefined ? patch.manifestJson : (existing.manifestJson ?? null),
+        patch.sha256 ?? existing.sha256,
+        patch.updatedAt ?? Date.now(),
+        id
+      );
+    return Number(result.changes) > 0;
+  }
+
+  removeInstalledPlugin(id: string): boolean {
+    const result = this.db.prepare('DELETE FROM installed_plugins WHERE id = ?').run(id);
+    return Number(result.changes) > 0;
   }
 
   // ---------------------------------------------------------------------------

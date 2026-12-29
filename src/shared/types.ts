@@ -8,6 +8,7 @@ import type {
   OptionalIndexSymbol,
   ReplaySpeedMultiplier,
 } from './constants';
+import type { PluginAlertMeta, ReplayPluginSessionState } from './pluginTypes';
 
 /**
  * 前后端共享数据类型与 SQLite 持久化行契约
@@ -25,8 +26,8 @@ export type ThresholdAlertRuleType =
   | 'CHANGE_PCT_ABOVE'
   | 'CHANGE_PCT_BELOW';
 
-/** 多态告警事件类型：急放/急缩（VOLUME_SLOPE）、阈值提醒与 Fusion 做 T 买卖信号 */
-export type AlertEventType = 'VOLUME_SLOPE' | ThresholdAlertRuleType | 'FUSION_BUY' | 'FUSION_SELL';
+/** 多态告警事件类型：急放/急缩（VOLUME_SLOPE）、阈值提醒、Fusion 做 T 买卖信号与插件信号 */
+export type AlertEventType = 'VOLUME_SLOPE' | ThresholdAlertRuleType | 'FUSION_BUY' | 'FUSION_SELL' | 'PLUGIN_SIGNAL';
 
 /** Fusion 做 T 策略预设版本 */
 export type FusionStrategyPreset = 'high_avg_ref' | 'same_freq';
@@ -591,28 +592,31 @@ export interface WatchlistItemRow {
   customThresholdsJson: string | null;
 }
 
-/** alert_events 表记录（写入时不含 id，读取时包含自增 id；支持多态急缩放与阈值提醒事件） */
+/** alert_events 表记录（写入时不含 id，读取时包含自增 id；支持多态急缩放、阈值提醒与插件信号事件） */
 export interface AlertEventInput {
   symbol: string;
   name: string;
   tradeDate: string;
+  /** 连续交易分钟索引 0..239；-1 专用于 09:25 集合竞价插件信号 */
   minuteIndex: number;
   /** 事件类型（缺省视为 VOLUME_SLOPE，以兼容历史构造方） */
   eventType?: AlertEventType;
-  /** 仅急放/急缩事件具备方向；阈值提醒事件为 null */
+  /** 仅急放/急缩事件具备方向；阈值提醒与插件信号事件为 null */
   direction: AlertDirection | null;
-  /** 仅急放/急缩事件具备斜率；阈值提醒事件为 null */
+  /** 仅急放/急缩事件具备斜率；阈值提醒与插件信号事件为 null */
   slope: number | null;
-  /** 仅急放/急缩事件具备区间倍数；阈值提醒事件为 null */
+  /** 仅急放/急缩事件具备区间倍数；阈值提醒与插件信号事件为 null */
   windowMultiple: number | null;
-  /** 仅急放/急缩事件具备累计同比；阈值提醒事件为 null */
+  /** 仅急放/急缩事件具备累计同比；阈值提醒与插件信号事件为 null */
   cumRatio: number | null;
-  /** 阈值提醒的确定性规则键（用于当日一次与盘中重启水合）；急缩放事件为 null */
+  /** 阈值提醒、做 T 或插件信号的确定性规则键（插件信号格式 PLUGIN:<pluginId>:<symbol>:<signalKey>）；急缩放事件为 null */
   ruleKey?: string | null;
-  /** 阈值提醒结构化元信息；急缩放与 Fusion 事件为 null */
+  /** 阈值提醒结构化元信息；非阈值事件为 null */
   thresholdMeta?: ThresholdAlertMeta | null;
-  /** Fusion 做 T 信号结构化元信息；急缩放与阈值事件为 null */
+  /** Fusion 做 T 信号结构化元信息；非做 T 事件为 null */
   fusionMeta?: FusionAlertMeta | null;
+  /** 插件信号结构化元信息（序列化存入 alert_events.plugin_meta_json）；非插件事件为 null */
+  pluginMeta?: PluginAlertMeta | null;
   message: string;
   createdAt: number;
 }
@@ -888,6 +892,8 @@ export interface ReplaySessionState {
   totalDayAlertCount: number;
   /** 各标的截至当前 stepIndex 的已触发告警数映射 */
   alertCountBySymbol: Record<string, number>;
+  /** 独立复盘回放插件状态（缺省或未启用插件时可为 null） */
+  replayPlugins?: ReplayPluginSessionState | null;
   error: string | null;
 }
 

@@ -43,48 +43,48 @@ describe('isolated strategy replay', () => {
   });
   afterEach(() => { controller.dispose(); db.close(); });
 
-  it('recomputes from completed minutes regardless of recorded actions, with no future or live writes', () => {
+  it('recomputes from completed minutes regardless of recorded actions, with no future or live writes', async () => {
     seed(db, 1, (t) => t < 29 ? 1 : t < 45 ? 0.995 : 1.005);
     db.insertAlertEvent(recordedSignal());
     const before = db.getAlertEvents();
-    const day = controller.loadDate(dates[1]);
+    const day = await controller.loadDate(dates[1]);
     expect(day.recordedFusionSignals).toHaveLength(1);
     expect(day.strategyReplay.signals.map((s) => [s.minuteIndex, s.fusionMeta.action])).toEqual([
       [30, 'SELL'], [50, 'BUY'],
     ]);
-    expect(controller.seek(30).strategyReplay.signals).toHaveLength(0);
-    const opened = controller.step(1);
+    expect((await controller.seek(30)).strategyReplay.signals).toHaveLength(0);
+    const opened = await controller.step(1);
     expect(opened.alerts).toEqual([]);
     expect(opened.newlyTriggeredAlerts).toEqual([]);
     expect(opened.strategyReplay.signals).toHaveLength(1);
-    expect(pairStrategyTrades(controller.seek(50).strategyReplay)[0].exit).toBeUndefined();
-    expect(controller.step(1).strategyReplay).toEqual(day.strategyReplay);
-    expect(controller.seek(31).strategyReplay).toEqual(opened.strategyReplay);
+    expect(pairStrategyTrades((await controller.seek(50)).strategyReplay)[0].exit).toBeUndefined();
+    expect((await controller.step(1)).strategyReplay).toEqual(day.strategyReplay);
+    expect((await controller.seek(31)).strategyReplay).toEqual(opened.strategyReplay);
     expect(db.getAlertEvents()).toEqual(before);
     expect(db.getFusionPositions()).toEqual([]);
   });
 
-  it('carries an open reverse T across days, including direct date selection and a blocked buyback', () => {
+  it('carries an open reverse T across days, including direct date selection and a blocked buyback', async () => {
     seed(db, 1, (t) => t < 29 ? 1 : 0.995);
     seed(db, 2, (t) => t <= 10 ? 1.095 : 1.01);
-    const day = controller.loadDate(dates[2]);
-    const open = controller.seek(0).strategyReplay;
+    const day = await controller.loadDate(dates[2]);
+    const open = (await controller.seek(0)).strategyReplay;
     expect(open.signals).toEqual([]);
     expect(open.carried).toMatchObject([{ tradeDate: dates[1], fusionMeta: { tradeSide: 'REV' } }]);
-    const waiting = pairStrategyTrades(controller.seek(5).strategyReplay)[0];
+    const waiting = pairStrategyTrades((await controller.seek(5)).strategyReplay)[0];
     expect(waiting.blocked?.fusionMeta.limitBlocked).toBe(true);
     expect(waiting.exit).toBeUndefined();
     const round = pairStrategyTrades(day.strategyReplay)[0];
     expect(round.exit?.tradeDate).toBe(dates[2]);
     expect(round.exit?.fusionMeta.triggerPrice).toBe(1.01);
     expect(round.entry.fusionMeta.triggerPrice).toBe(0.995);
-    expect(controller.loadDate(dates[1]).strategyReplay.signals).toHaveLength(1);
-    expect(controller.loadDate(dates[2]).strategyReplay).toEqual(day.strategyReplay);
+    expect((await controller.loadDate(dates[1])).strategyReplay.signals).toHaveLength(1);
+    expect((await controller.loadDate(dates[2])).strategyReplay).toEqual(day.strategyReplay);
   });
 
-  it('does not open on missing index data and recomputes when recorded data is backfilled', () => {
+  it('does not open on missing index data and recomputes when recorded data is backfilled', async () => {
     seed(db, 1, (t) => t < 29 ? 1 : 0.995, true);
-    const day = controller.loadDate(dates[1]);
+    const day = await controller.loadDate(dates[1]);
     expect(day.strategyReplay.warnings.join()).toContain('辅助指数');
     expect(day.strategyReplay.signals).toEqual([]);
     seed(db, 1, (t) => t < 29 ? 1 : 0.995);
