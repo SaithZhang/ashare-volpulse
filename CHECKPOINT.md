@@ -131,3 +131,7 @@ IntradayMarketDesk 的 `/api/eastmoney` 依次尝试三个主机均失败并返�
 - 类型检查、54 个测试文件 340 项测试、SDK 冒烟、生产构建和原 241 帧回放校验通过。实录日逐帧比对两种视图，验证进度回退无提前展示、SQLite 提醒及跟踪状态不变。独立 Electron 窗口加载打包渲染文件，检查切换模式、开平仓定位、预算与固定数量、最小窗口。跨日及封板使用合成单测，未验证真实跨日样本或 Windows。
 - 已原地更新 macOS arm64 v0.4.0，签名及包内文件核验通过。重启后确认悬浮窗可见，使用原数据库。升级前后自选、设置、历史告警、跟踪状态一致。旧应用位于本机 `~/Library/Application Support/ashare-volpulse-backups/20261228-before-strategy-b28a556/`，回退可正常退出后换回程序。
 - 下一步在可用实录日出现跨日配对时核对买回时间、数量和净盈亏。
+
+## 2026-12-29 · 需求记录
+
+`feat/strategy-t-replay` 分支仅登记 [LLM 直接写入到价提醒](docs/specs/threshold-alerts.md#llm-直接写入到价提醒)。未开发、未配置提醒。接入方式待后续决定。
