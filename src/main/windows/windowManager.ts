@@ -126,6 +126,7 @@ export class BossVisibilityController {
 }
 
 export interface WindowManagerOptions {
+  compareAtLaunch?: boolean;
   preloadPath: string;
   rendererHtmlPath: string;
   rendererDevUrl?: string;
@@ -391,12 +392,14 @@ export class WindowManager {
   }
 
   private loadView(win: BrowserWindow, view: 'hud' | 'detail' | 'fusion-popup'): void {
+    const query: Record<string, string> = { view };
+    if (view === 'detail' && this.options.compareAtLaunch) query.compare = '1';
     if (this.options.rendererDevUrl) {
       const url = new URL(this.options.rendererDevUrl);
-      url.searchParams.set('view', view);
+      for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
       void win.loadURL(url.toString());
     } else {
-      void win.loadFile(this.options.rendererHtmlPath, { query: { view } });
+      void win.loadFile(this.options.rendererHtmlPath, { query });
     }
   }
 

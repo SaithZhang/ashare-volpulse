@@ -88,6 +88,7 @@ if (isMacDev) {
 }
 const singleInstanceLock = app.requestSingleInstanceLock();
 const runtime = createMainRuntimeContainer(isDevMode);
+const compareAtLaunch = process.argv.includes('--strategy-compare');
 
 let replayCliOptions: ReplayCliOptions | null = null;
 let replayCliParseError: string | null = null;
@@ -168,6 +169,7 @@ async function initServices(): Promise<void> {
   runtime.watchlistService = new WatchlistService(database);
 
   runtime.windowManager = new WindowManager({
+    compareAtLaunch,
     preloadPath: resolvePreloadPath(__dirname),
     rendererHtmlPath: resolveRendererHtmlPath(__dirname),
     rendererDevUrl: process.env.ELECTRON_RENDERER_URL,
@@ -476,6 +478,9 @@ if (replayCliParseError) {
       }
 
       runtime.windowManager?.createHudWindow();
+      if (compareAtLaunch && !runtime.replayEngine) {
+        runtime.windowManager?.openDetail({ tab: 'strategy' });
+      }
       runtime.trayManager?.init(
         buildShellState(runtime),
         runtime.replayEngine?.getLatestState() ?? runtime.scheduler?.getLatestState() ?? null

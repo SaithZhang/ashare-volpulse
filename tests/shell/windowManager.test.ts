@@ -240,6 +240,21 @@ afterEach(() => {
 });
 
 describe('WindowManager', () => {
+  it.each([false, true])('仅在明确要求时将多策略对照传给详情页，HUD 不变 (%s)', compareAtLaunch => {
+    const ready = vi.fn();
+    const wm = new WindowManager({
+      preloadPath: '/preload.js', rendererHtmlPath: '/index.html', initialSettings: makeSettings(),
+      compareAtLaunch, onWindowReady: ready, onHudPositionCommitted: vi.fn(), onStateChanged: vi.fn(),
+    });
+    const hud = wm.createHudWindow();
+    expect(hud.loadFile).toHaveBeenCalledWith('/index.html', { query: { view: 'hud' } });
+    wm.openDetail({ tab: 'strategy' });
+    mockWindows[1].emitWebContentsEvent('did-finish-load');
+    expect(ready.mock.calls.at(-1)?.[0].loadFile).toHaveBeenCalledWith('/index.html', {
+      query: compareAtLaunch ? { view: 'detail', compare: '1' } : { view: 'detail' },
+    });
+  });
+
   it('creates frameless transparent always-on-top HUD with backgroundThrottling disabled and intercepts close to hide', () => {
     const onPositionCommitted = vi.fn();
     const onStateChanged = vi.fn();

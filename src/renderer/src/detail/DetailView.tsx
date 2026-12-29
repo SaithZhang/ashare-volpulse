@@ -71,7 +71,7 @@ export function DetailView() {
     useState<SettingsSubPage>(DEFAULT_SETTINGS_SUBPAGE);
   const [selectedSymbol, setSelectedSymbol] = useState<string>(MARKET_TOTAL_SYMBOL);
   const showObservation = activeTab === 'chart' || activeTab === 'strategy';
-  const [comparing, setComparing] = useState(false);
+  const [comparing, setComparing] = useState(() => new URLSearchParams(window.location.search).get('compare') === '1');
   const compare = comparing && !!market && !market.status.replay && showObservation;
   const observation = useObservation(market, showObservation && !compare && shell?.detailVisible === true);
   const silent = observation.choice !== 'recorded' && !market?.status.replay;
