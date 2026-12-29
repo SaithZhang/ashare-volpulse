@@ -149,3 +149,13 @@ IntradayMarketDesk 的 `/api/eastmoney` 依次尝试三个主机均失败并返�
 - 新增原作者远端，其他副本可用 `git remote add --no-tags -t main upstream https://github.com/LostMoonkin/ashare-volpulse.git` 和 `git fetch upstream` 恢复。当前 `upstream/main` 为 `b92d7be`，已接入至 `b927462`。
 - 沿用 `harryzhu123` 远端。当前 `harryzhu123/main` 为 `6845b81`。从已接入的 `4830a8f` 到 `patch/harryzhu123-fusion-1228` 固定的 `3dac1c8` 只有策略说明和实现两次提交，未包括后续五股回测材料。用 `git diff 4830a8f..patch/harryzhu123-fusion-1228` 查看。
 - 本地公共代码通过类型检查和 340 项测试。`git merge-tree` 预检原作者更新和网友补丁分别有 4、7 个文件冲突，均未合入。若要试用这份补丁，下一步从 `dev/strategy` 开独立功能分支，先核对策略引擎和本地双模式复盘的兼容性。
+
+## 2026-12-29 个人版 ETF 策略切换第一阶段
+
+在 `feat/etf-strategy-switch` 完成 `f027a05`，本地 `dev/strategy` 已快进。个人 Mac 继续使用 v0.4.0 的应用标识和数据目录。稳定版和两个分发分支保持原样，未推送。
+
+- 设置页可改 ETF 默认策略。自选行可跟随默认或单独选 A 经典、D 12.28。A 延用原有参数预设。D 取自网友 `3dac1c8` 的入场与退出条件，保留本地正反 T 互斥、即时信号、快照止损和开板顺延。未引入分方向并行仓、下一分钟模拟成交或实际下单。
+- 切换从保存后首个新闭合的有效分钟评估下一笔。单只选择保存在原自选 JSON，仓位新增可空列 `entry_config_json` 和 `tracking_json`。已有 ETF 按开仓参数跟踪，改成本、切换和重启不改归属。旧库的未平 ETF 以升级时 A 配置为准，旧版未保存过去的参数快照。模拟回放按当前选择全日重算，历史实际提醒不改写。
+- 类型检查、350 项测试、SDK 检查、生产构建通过。12 月 28 日两种基线只读回放各 241 步，告警表无写入。隔离目录加载打包后的应用，验证逐只切换、改价、显式指定、恢复默认和待切换显示。
+- arm64 签名校验通过，已更新并启动 `/Applications/A股能量看板.app`。本机备份目录为 `~/Library/Application Support/ashare-volpulse-backups/20261229-before-etf-switch-f027a05/`，含旧应用、一致性数据库快照和原加密凭据文件。启动后核验数据库完整性，7 张表旧字段与备份逐行一致，加密文件未变，原 HUD 可见。未改变用户的策略选择。
+- 下一步在交易时段核对一次真实策略提醒的归属、弹窗和声音。此次午休升级未验证这三项。
