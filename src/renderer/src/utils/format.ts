@@ -9,6 +9,7 @@ import { isExchangeFundSymbol } from '../../../shared/constants';
 import { resolveSymbolPrice } from '../../../shared/snapshotView';
 import type {
   MarketPhaseType,
+  ProviderId,
   ReplayFusionSignal,
   SymbolEnergySnapshot,
   VolumePriceQuadrantType,
@@ -316,6 +317,18 @@ export function formatPhaseLabel(phase: MarketPhaseType | undefined): string {
 const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000;
 
 /** 严格按北京时间（Asia/Shanghai, UTC+8）格式化时钟，独立于宿主机时区 */
+export function formatProviderLabel(
+  providerId: ProviderId | null | undefined,
+  customDisplayName?: string | null
+): string {
+  if (!providerId) return '—';
+  if (providerId === 'custom') {
+    const trimmed = customDisplayName?.trim();
+    return trimmed || '自定义源';
+  }
+  return providerId;
+}
+
 export function formatClockTime(timestampMs: number | null | undefined): string {
   if (!timestampMs || !Number.isFinite(timestampMs)) return '—';
   const shifted = new Date(timestampMs + SHANGHAI_OFFSET_MS);

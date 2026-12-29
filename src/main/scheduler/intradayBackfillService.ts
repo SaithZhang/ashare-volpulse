@@ -17,7 +17,7 @@ import {
   hasSeriesGap,
 } from '../../shared/seriesGuards';
 import type { CollectorMode, IntradayDayData, ProviderId } from '../../shared/types';
-import { defaultSleep, type MarketDataProvider, type SleepLike } from '../providers';
+import { ProviderRequestError, defaultSleep, type MarketDataProvider, type SleepLike } from '../providers';
 import type { AppDatabase } from '../storage/database';
 import {
   loadMarketTotalMultiDayBaseline,
@@ -37,6 +37,9 @@ import {
   type SchedulerMarketStore,
 } from './schedulerHelpers';
 
+const CUSTOM_INTRADAY_COOLDOWN_MS = 60_000;
+const CUSTOM_INTRADAY_FAILURE_THRESHOLD = 2;
+
 interface PostCloseReconciledRecord {
   tradeDate: string;
   symbols: string[];
@@ -47,6 +50,7 @@ export interface IntradayBackfillServiceOptions {
   store: SchedulerMarketStore;
   primaryIntradayProvider: MarketDataProvider;
   secondaryIntradayProvider: MarketDataProvider;
+  customCybScopeGroup?: CybScopeGroup;
   nowFn: () => number;
   sleepFn?: SleepLike;
   backfillDelayMs?: number;
@@ -61,8 +65,9 @@ export interface IntradayBackfillServiceOptions {
 export class IntradayBackfillService {
   private readonly db: AppDatabase;
   private readonly store: SchedulerMarketStore;
-  private readonly primaryIntraday: MarketDataProvider;
-  private readonly secondaryIntraday: MarketDataProvider;
+  private primaryIntraday: MarketDataProvider;
+  private secondaryIntraday: MarketDataProvider;
+  private customCybScopeGroup: CybScopeGroup;
   private readonly nowFn: () => number;
   private readonly sleepFn: SleepLike;
   private readonly backfillDelayMs: number;
@@ -71,6 +76,8 @@ export class IntradayBackfillService {
   private readonly onBackfillUpdated?: (nowMs: number) => void;
 
   private activeIntradayProvider: ProviderId | null = null;
+  private customIntradayConsecutiveFailures = 0;
+  private customIntradayCooldownUntil = 0;
   private readonly loadedFromDbSymbols = new Set<string>();
   private readonly predictionProfiles = new Map<string, IntradayPredictionProfile | null>();
   private readonly multiDayBaselines = new Map<string, MultiDayBaselineResult | null>();
@@ -89,6 +96,7 @@ export class IntradayBackfillService {
     this.store = options.store;
     this.primaryIntraday = options.primaryIntradayProvider;
     this.secondaryIntraday = options.secondaryIntradayProvider;
+    this.customCybScopeGroup = options.customCybScopeGroup ?? 'custom';
     this.nowFn = options.nowFn;
     this.sleepFn = options.sleepFn ?? defaultSleep;
     this.backfillDelayMs = options.backfillDelayMs ?? 150;
@@ -99,6 +107,26 @@ export class IntradayBackfillService {
 
   getActiveIntradayProvider(): ProviderId | null {
     return this.activeIntradayProvider;
+  }
+
+  /** 动态更新主备分时源与自定义源创业板口径组，清理相关缓存以便下次 tick 重检 */
+  updateProviders(next: {
+    primaryIntradayProvider: MarketDataProvider;
+    secondaryIntradayProvider: MarketDataProvider;
+    customCybScopeGroup: CybScopeGroup;
+  }): void {
+    this.primaryIntraday = next.primaryIntradayProvider;
+    this.secondaryIntraday = next.secondaryIntradayProvider;
+    this.customCybScopeGroup = next.customCybScopeGroup;
+    this.loadedFromDbSymbols.clear();
+    this.multiDayBaselines.clear();
+    this.lastBackfillAttemptAt.clear();
+    this.cybRealignedGroups.clear();
+    this.customIntradayConsecutiveFailures = 0;
+    this.customIntradayCooldownUntil = 0;
+    if (this.activeIntradayProvider === 'custom' && next.primaryIntradayProvider.id !== 'custom') {
+      this.activeIntradayProvider = null;
+    }
   }
 
   resetForDateContext(displayDateChanged: boolean, displayDate: string | null): void {
@@ -204,7 +232,7 @@ export class IntradayBackfillService {
     requiredCybScopeGroup?: CybScopeGroup | null
   ): MultiDayBaselineResult | null {
     if (this.isStopped() || !displayTradeDate) return null;
-    const cacheKey = `${symbol}|${displayTradeDate}|${requiredCybScopeGroup ?? ''}`;
+    const cacheKey = `${symbol}|${displayTradeDate}|${requiredCybScopeGroup ?? ''}|${this.customCybScopeGroup}`;
     if (this.multiDayBaselines.has(cacheKey)) {
       return this.multiDayBaselines.get(cacheKey) ?? null;
     }
@@ -213,6 +241,7 @@ export class IntradayBackfillService {
         ? loadMarketTotalMultiDayBaseline(this.db, displayTradeDate)
         : loadSymbolMultiDayBaseline(this.db, symbol, displayTradeDate, {
             requiredCybScopeGroup,
+            customCybScopeGroup: this.customCybScopeGroup,
           });
     this.multiDayBaselines.set(cacheKey, baseline);
     return baseline;
@@ -331,24 +360,51 @@ export class IntradayBackfillService {
 
     const todayBars = this.store.todayBars.get(sym) ?? [];
     const prevBars = this.store.prevBars.get(sym) ?? [];
-    if (!hasCybCrossSourceMismatch({ symbol: sym, todayBars, prevBars, liveSnap: snap })) {
+    if (
+      !hasCybCrossSourceMismatch({
+        symbol: sym,
+        todayBars,
+        prevBars,
+        liveSnap: snap,
+        customCybScopeGroup: this.customCybScopeGroup,
+      })
+    ) {
       return;
     }
 
-    const targetGroup = getCybScopeGroup(snap.source);
+    const targetGroup = getCybScopeGroup(snap.source, this.customCybScopeGroup);
     if (!targetGroup || this.cybRealignedGroups.has(targetGroup)) return;
     this.cybRealignedGroups.add(targetGroup);
 
     const targetProvider =
-      targetGroup === 'tx_sina' ? this.primaryIntraday : this.secondaryIntraday;
+      getCybScopeGroup(this.primaryIntraday.id, this.customCybScopeGroup) === targetGroup
+        ? this.primaryIntraday
+        : getCybScopeGroup(this.secondaryIntraday.id, this.customCybScopeGroup) === targetGroup
+          ? this.secondaryIntraday
+          : null;
+    if (!targetProvider) return;
+    if (targetProvider.id === 'custom' && this.nowFn() < this.customIntradayCooldownUntil) {
+      return;
+    }
     try {
       const days = await targetProvider.fetchIntradayMinutes(sym, 2);
       if (this.isStopped() || days.length === 0) return;
+      if (targetProvider.id === 'custom') {
+        this.customIntradayConsecutiveFailures = 0;
+        this.customIntradayCooldownUntil = 0;
+      }
       this.activeIntradayProvider = targetProvider.id;
       this.persistIntradayDays(days);
       this.intradaySourceBySymbol.set(sym, days[0].source);
       this.loadSymbolFromDb(sym, displayTradeDate, prevTradeDate);
-    } catch {
+    } catch (err: unknown) {
+      if (targetProvider.id === 'custom') {
+        this.customIntradayConsecutiveFailures += 1;
+        const nonRetryable = err instanceof ProviderRequestError && !err.retryable;
+        if (nonRetryable || this.customIntradayConsecutiveFailures >= CUSTOM_INTRADAY_FAILURE_THRESHOLD) {
+          this.customIntradayCooldownUntil = this.nowFn() + CUSTOM_INTRADAY_COOLDOWN_MS;
+        }
+      }
       // 重拉失败时保持 CROSS_SOURCE_SCOPE_MISMATCH 安全降级，绝不混除
     }
   }
@@ -527,14 +583,30 @@ export class IntradayBackfillService {
     symbol: string,
     days: number
   ): Promise<IntradayDayData[] | null> {
-    try {
-      const res = await this.primaryIntraday.fetchIntradayMinutes(symbol, days);
-      if (res.length > 0) {
-        this.activeIntradayProvider = this.primaryIntraday.id;
-        return res;
+    const skipCustomDueToCooldown =
+      this.primaryIntraday.id === 'custom' && this.nowFn() < this.customIntradayCooldownUntil;
+
+    if (!skipCustomDueToCooldown) {
+      try {
+        const res = await this.primaryIntraday.fetchIntradayMinutes(symbol, days);
+        if (res.length > 0) {
+          this.activeIntradayProvider = this.primaryIntraday.id;
+          if (this.primaryIntraday.id === 'custom') {
+            this.customIntradayConsecutiveFailures = 0;
+            this.customIntradayCooldownUntil = 0;
+          }
+          return res;
+        }
+      } catch (err: unknown) {
+        if (this.primaryIntraday.id === 'custom') {
+          this.customIntradayConsecutiveFailures += 1;
+          const nonRetryable = err instanceof ProviderRequestError && !err.retryable;
+          if (nonRetryable || this.customIntradayConsecutiveFailures >= CUSTOM_INTRADAY_FAILURE_THRESHOLD) {
+            this.customIntradayCooldownUntil = this.nowFn() + CUSTOM_INTRADAY_COOLDOWN_MS;
+          }
+        }
+        // 主分时源失败，自动回退至备用分时源
       }
-    } catch {
-      // 主分时源失败，自动回退至备用分时源（东财 push2his）
     }
 
     try {

@@ -29,9 +29,11 @@ import type {
 } from '../shared/types';
 import type { AlertDispatcher } from './alerts';
 import type { UninstallCleanupContext } from './cleanup';
-import type { HithinkProvider } from './providers';
+import type { CustomHttpProvider, HithinkProvider } from './providers';
 import type { DayReplayEngine, InteractiveReplayController } from './replay';
 import type { PollingScheduler } from './scheduler';
+import type { CustomProviderSettingsStore } from './storage/customProviderSettingsStore';
+import type { CustomProviderTokenStore } from './storage/customProviderTokenStore';
 import type { AppDatabase } from './storage/database';
 import type { MonitorSettingsStore } from './storage/monitorSettingsStore';
 import type { SecretStore } from './storage/secretStore';
@@ -48,8 +50,11 @@ export interface MainRuntimeContainer {
   secretStore: SecretStore | null;
   settingsStore: ShellSettingsStore | null;
   monitorSettingsStore: MonitorSettingsStore | null;
+  customProviderSettingsStore: CustomProviderSettingsStore | null;
+  customProviderTokenStore: CustomProviderTokenStore | null;
   watchlistService: WatchlistService | null;
   hithinkProvider: HithinkProvider | null;
+  customHttpProvider: CustomHttpProvider | null;
   shellSettings: DesktopShellSettings | null;
   windowManager: WindowManager | null;
   trayManager: TrayManager | null;
@@ -71,8 +76,11 @@ export function createMainRuntimeContainer(isDevMode: boolean): MainRuntimeConta
     secretStore: null,
     settingsStore: null,
     monitorSettingsStore: null,
+    customProviderSettingsStore: null,
+    customProviderTokenStore: null,
     watchlistService: null,
     hithinkProvider: null,
+    customHttpProvider: null,
     shellSettings: null,
     windowManager: null,
     trayManager: null,
@@ -215,11 +223,16 @@ export function applyMonitorConfigToScheduler(
 
 export function sanitizeErrorText(rt: MainRuntimeContainer, text: string | null): string | null {
   if (!text) return null;
+  let sanitized = text;
   const activeKey = rt.secretStore?.getApiKey();
-  if (activeKey && text.includes(activeKey)) {
-    return text.split(activeKey).join('***');
+  if (activeKey && sanitized.includes(activeKey)) {
+    sanitized = sanitized.split(activeKey).join('***');
   }
-  return text;
+  const customToken = rt.customProviderTokenStore?.getToken();
+  if (customToken && sanitized.includes(customToken)) {
+    sanitized = sanitized.split(customToken).join('***');
+  }
+  return sanitized;
 }
 
 export function updateAlwaysOnTop(

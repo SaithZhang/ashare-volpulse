@@ -4,12 +4,16 @@ import type { IntradayBarRow, QuoteSnapshot } from './types';
 export type { CybScopeGroup };
 
 /**
- * 创业板指（399006.SZ）口径分组（docs/DATA_SOURCES.md §2.2）：
+ * 创业板指（399006.SZ）口径分组（docs/DATA_SOURCES.md §2.2 & docs/CUSTOM_PROVIDER.md）：
  * - 腾讯与新浪口径 100% 一致（创业板全市场股票）
  * - 东财与同花顺口径一致（含扩展统计口径，较腾讯/新浪高约 +1.13%）
+ * - 自定义 HTTP 数据源默认独立口径组 'custom'，也可按配置显式映射至 tx_sina / em_hithink
  */
-export function getCybScopeGroup(source: string | null | undefined): CybScopeGroup | null {
-  return resolveCybScopeGroup(source);
+export function getCybScopeGroup(
+  source: string | null | undefined,
+  customCybScopeGroup: CybScopeGroup = 'custom'
+): CybScopeGroup | null {
+  return resolveCybScopeGroup(source, customCybScopeGroup);
 }
 
 /**
@@ -19,14 +23,16 @@ export function resolveActiveCybScopeGroup(params: {
   symbol: string;
   todayBars: readonly Pick<IntradayBarRow, 'source'>[];
   liveSnap: Pick<QuoteSnapshot, 'source'> | null;
+  customCybScopeGroup?: CybScopeGroup;
 }): { group: CybScopeGroup | null; conflict: boolean } {
   if (params.symbol !== '399006.SZ') {
     return { group: null, conflict: false };
   }
+  const customGroup = params.customCybScopeGroup ?? 'custom';
   const groups = new Set<CybScopeGroup>();
   let hasUnknownSource = false;
   for (const bar of params.todayBars) {
-    const g = getCybScopeGroup(bar.source);
+    const g = getCybScopeGroup(bar.source, customGroup);
     if (g) {
       groups.add(g);
     } else if (bar.source) {
@@ -34,7 +40,7 @@ export function resolveActiveCybScopeGroup(params: {
     }
   }
   if (params.liveSnap) {
-    const g = getCybScopeGroup(params.liveSnap.source);
+    const g = getCybScopeGroup(params.liveSnap.source, customGroup);
     if (g) {
       groups.add(g);
     } else if (params.liveSnap.source) {
@@ -60,20 +66,22 @@ export function hasCybCrossSourceMismatch(params: {
   todayBars: readonly Pick<IntradayBarRow, 'source'>[];
   prevBars: readonly Pick<IntradayBarRow, 'source'>[];
   liveSnap: Pick<QuoteSnapshot, 'source'> | null;
+  customCybScopeGroup?: CybScopeGroup;
 }): boolean {
   if (params.symbol !== '399006.SZ') return false;
+  const customGroup = params.customCybScopeGroup ?? 'custom';
   const groups = new Set<CybScopeGroup>();
 
   for (const bar of params.prevBars) {
-    const g = getCybScopeGroup(bar.source);
+    const g = getCybScopeGroup(bar.source, customGroup);
     if (g) groups.add(g);
   }
   for (const bar of params.todayBars) {
-    const g = getCybScopeGroup(bar.source);
+    const g = getCybScopeGroup(bar.source, customGroup);
     if (g) groups.add(g);
   }
   if (params.liveSnap) {
-    const g = getCybScopeGroup(params.liveSnap.source);
+    const g = getCybScopeGroup(params.liveSnap.source, customGroup);
     if (g) groups.add(g);
   }
 

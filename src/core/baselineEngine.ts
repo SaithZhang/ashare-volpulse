@@ -7,7 +7,7 @@
  * - 09:25 集合竞价均值锚点仅在全部参与平均的样本日均存在有效竞价记录时计算（且不超过首分钟均值），
  *   任一样本日缺失竞价时置为 null
  * - 两市总成交额均值基线仅采用 000001.SH 与 399106.SZ 双边均完整的交易日
- * - 创业板指（399006.SZ）仅采用与当前生效行情同属同一口径组（tx_sina / em_hithink）的完整历史日
+ * - 创业板指（399006.SZ）仅采用与当前生效行情同属同一口径组（tx_sina / em_hithink / custom）的完整历史日
  * - 有效样本日 ∈ [2, 5] 时按实际天数 N 求平均；不足 2 日时返回 null，由调用方自动回退至上一交易日
  */
 
@@ -19,7 +19,7 @@ import {
 } from './marketAggregator';
 
 export type BaselineMode = 'prev_day' | 'avg_5d';
-export type CybScopeGroup = 'tx_sina' | 'em_hithink';
+export type CybScopeGroup = 'tx_sina' | 'em_hithink' | 'custom';
 
 export const DEFAULT_BASELINE_MODE: BaselineMode = 'prev_day';
 export const MULTI_DAY_BASELINE_TARGET_DAYS = 5;
@@ -58,6 +58,8 @@ export interface BuildMultiDayBaselineOptions {
   readonly minDays?: number;
   /** 当前生效行情的创业板口径组（仅对 399006.SZ 生效） */
   readonly requiredCybScopeGroup?: CybScopeGroup | null;
+  /** 自定义源（source='custom'）映射的创业板口径组，默认独立口径 'custom' */
+  readonly customCybScopeGroup?: CybScopeGroup;
 }
 
 export interface MultiDayBaselineResult {
@@ -110,10 +112,20 @@ function isValidTurnover(v: unknown): v is number {
  * 创业板指（399006.SZ）口径分组：
  * - 腾讯与新浪口径 100% 一致（tx_sina）
  * - 东财与同花顺口径一致（em_hithink）
+ * - 自定义 HTTP 数据源默认独立口径（custom），也可按配置显式归入 tx_sina / em_hithink
  */
-export function resolveCybScopeGroup(source: string | null | undefined): CybScopeGroup | null {
+export function resolveCybScopeGroup(
+  source: string | null | undefined,
+  customGroup: CybScopeGroup = 'custom'
+): CybScopeGroup | null {
   if (source === 'tencent' || source === 'sina') return 'tx_sina';
   if (source === 'eastmoney' || source === 'hithink') return 'em_hithink';
+  if (source === 'custom') {
+    if (customGroup === 'tx_sina' || customGroup === 'em_hithink' || customGroup === 'custom') {
+      return customGroup;
+    }
+    return 'custom';
+  }
   return null;
 }
 
@@ -141,13 +153,14 @@ function toCompleteDayMap(series: readonly MinuteTurnoverPoint[]): Map<number, n
 
 function matchesRequiredCybGroup(
   sources: readonly (string | null | undefined)[] | undefined,
-  requiredGroup: CybScopeGroup
+  requiredGroup: CybScopeGroup,
+  customCybScopeGroup: CybScopeGroup = 'custom'
 ): boolean {
   if (!sources || sources.length === 0) {
     return false;
   }
   for (const src of sources) {
-    if (resolveCybScopeGroup(src) !== requiredGroup) {
+    if (resolveCybScopeGroup(src, customCybScopeGroup) !== requiredGroup) {
       return false;
     }
   }
@@ -196,7 +209,7 @@ export function buildMultiDayAverageBaseline(
 
   for (const day of sortedDays) {
     if (selected.length >= targetDays) break;
-    if (filterCybGroup && !matchesRequiredCybGroup(day.sources, filterCybGroup)) {
+    if (filterCybGroup && !matchesRequiredCybGroup(day.sources, filterCybGroup, options.customCybScopeGroup)) {
       continue;
     }
     const map = toCompleteDayMap(day.bars);

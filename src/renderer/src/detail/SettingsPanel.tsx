@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type {
   BossKeyStatus,
+  CustomHttpProviderConfig,
+  CustomProviderTokenStatus,
   DatabaseRetentionStats,
   DesktopShellState,
   MonitorConfig,
@@ -10,6 +12,12 @@ import type {
 import { UpdateBanner } from './UpdateBanner';
 import { ApiKeySection } from './settings/ApiKeySection';
 import { AppUpdateSection } from './settings/AppUpdateSection';
+import {
+  CustomProviderSection,
+  hasUnsavedCustomProviderDraft,
+  toCustomProviderDraft,
+  type CustomProviderFormDraft,
+} from './settings/CustomProviderSection';
 import { DesktopShellSection } from './settings/DesktopShellSection';
 import { FusionStrategySection } from './settings/FusionStrategySection';
 import { IndexDisplaySection } from './settings/IndexDisplaySection';
@@ -150,6 +158,10 @@ export function SettingsPanel({
   thresholdDraftRef.current = thresholdDraft;
 
   const [secretStatus, setSecretStatus] = useState<SecretStatus | null>(null);
+  const [customProviderConfig, setCustomProviderConfig] = useState<CustomHttpProviderConfig | null>(null);
+  const [customProviderDraft, setCustomProviderDraft] = useState<CustomProviderFormDraft | null>(null);
+  const [customProviderTokenStatus, setCustomProviderTokenStatus] =
+    useState<CustomProviderTokenStatus | null>(null);
   const [retention, setRetention] = useState<DatabaseRetentionStats | null>(null);
 
   const selectSubPage = useCallback(
@@ -243,6 +255,18 @@ export function SettingsPanel({
   const loadStorageAndSecret = () => {
     void window.api.getSecretStatus().then(setSecretStatus).catch(() => {});
     void window.api.getDatabaseRetentionStats().then(setRetention).catch(() => {});
+    if (typeof window.api.getCustomProviderConfig === 'function') {
+      void window.api
+        .getCustomProviderConfig()
+        .then((cfg) => {
+          setCustomProviderConfig(cfg);
+          setCustomProviderDraft((prev) => prev ?? toCustomProviderDraft(cfg));
+        })
+        .catch(() => {});
+    }
+    if (typeof window.api.getCustomProviderTokenStatus === 'function') {
+      void window.api.getCustomProviderTokenStatus().then(setCustomProviderTokenStatus).catch(() => {});
+    }
   };
 
   useEffect(() => {
@@ -362,9 +386,14 @@ export function SettingsPanel({
       thresholdDraft &&
       hasUnsavedThresholdDraft(effectiveConfig, thresholdDraft)
   );
+  const customProviderDirty = hasUnsavedCustomProviderDraft(
+    customProviderConfig,
+    customProviderDraft
+  );
   const navIndicators = resolveSettingsNavIndicators({
     monitorDirty,
     thresholdsDirty,
+    customProviderDirty,
     bossKeyConflict: Boolean(bossKeyFeedback?.conflictMessage),
     hasUpdate: Boolean(updateState?.hasUpdate),
   });
@@ -490,6 +519,19 @@ export function SettingsPanel({
               <ApiKeySection
                 secretStatus={secretStatus}
                 onSecretStatusChange={setSecretStatus}
+              />
+
+              <CustomProviderSection
+                config={customProviderConfig}
+                draft={customProviderDraft}
+                tokenStatus={customProviderTokenStatus}
+                onDraftChange={setCustomProviderDraft}
+                onConfigSaved={(saved) => {
+                  setCustomProviderConfig(saved);
+                  setCustomProviderDraft(toCustomProviderDraft(saved));
+                }}
+                onTokenStatusChange={setCustomProviderTokenStatus}
+                onOpenExternalUrl={onOpenExternalUrl}
               />
 
               <RetentionStatsSection

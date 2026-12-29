@@ -1,4 +1,7 @@
 import type {
+  CybScopeGroup,
+} from '../core/baselineEngine';
+import type {
   CoreIndexSymbol,
   IndexScopeBadge,
   ManagedDisplayIndexSymbol,
@@ -307,9 +310,42 @@ export type ManagedIndexThresholdMap = Partial<
   Record<ManagedDisplayIndexSymbol, ManagedIndexThresholdRule>
 >;
 
-export type ProviderId = 'tencent' | 'sina' | 'eastmoney' | 'hithink';
+export type ProviderId = 'tencent' | 'sina' | 'eastmoney' | 'hithink' | 'custom';
 
-export type CalendarSource = 'sqlite_cache' | 'hithink' | 'inferred_degraded';
+export type CalendarSource = 'sqlite_cache' | 'custom' | 'hithink' | 'inferred_degraded';
+
+/** 自定义 HTTP 数据源能力声明 */
+export interface CustomProviderCapabilities {
+  snapshots: boolean;
+  intraday: boolean;
+  calendar: boolean;
+  search: boolean;
+}
+
+/** 自定义 HTTP 数据源持久化配置（不含任何凭据明文） */
+export interface CustomHttpProviderConfig {
+  enabled: boolean;
+  displayName: string;
+  baseUrl: string;
+  timeoutMs: number;
+  capabilities: CustomProviderCapabilities;
+  cybScopeGroup: CybScopeGroup;
+}
+
+/** 脱敏后的自定义 HTTP 数据源认证令牌状态（严禁包含明文或片段） */
+export interface CustomProviderTokenStatus {
+  configured: boolean;
+  encryptionAvailable: boolean;
+}
+
+/** 自定义 HTTP 数据源连接测试请求入参（支持草稿参数即时探测） */
+export interface CustomProviderTestInput {
+  baseUrl: string;
+  timeoutMs?: number;
+  /** 仅用于本次测试的临时输入令牌（留空且 useStoredToken=true 时复用已加密保存的令牌） */
+  token?: string | null;
+  useStoredToken?: boolean;
+}
 
 export type CollectorMode = 'LIVE' | 'REPLAY' | 'IDLE';
 
@@ -403,6 +439,14 @@ export interface ProviderHealthStatus {
   ok: boolean;
   latencyMs: number;
   error: string | null;
+}
+
+/** 自定义 HTTP 数据源 /v1/health 探测详情 */
+export interface CustomProviderHealthDetail extends ProviderHealthStatus {
+  protocolVersion: string | null;
+  serverName: string | null;
+  capabilities: CustomProviderCapabilities | null;
+  cybScopeGroup: CybScopeGroup | null;
 }
 
 /** 能量计算指标快照（与 src/core/energyEngine.ts EnergyMetrics 结构同构） */
@@ -517,6 +561,8 @@ export interface CollectorStatus {
   degradedReasons: string[];
   /** 当前配置的全局对比基线模式（缺省等价于 prev_day） */
   baselineMode?: BaselineMode;
+  /** 自定义 HTTP 数据源简称（启用时传递，用于 HUD 与详情页状态条展示，不含 URL/Token） */
+  customProviderDisplayName?: string | null;
   /** 仅在 --replay 全天回放模式下存在 */
   replay?: ReplayStatusInfo | null;
 }

@@ -6,12 +6,14 @@ import {
   APP_USER_MODEL_ID,
   DATABASE_FILENAME,
   DEFAULT_RETENTION_TRADING_DAYS,
+  ENCRYPTED_CUSTOM_PROVIDER_TOKEN_FILENAME,
   ENCRYPTED_KEY_FILENAME,
 } from '../shared/constants';
 import { IPC_CHANNELS } from '../shared/ipc';
 import { AlertDispatcher } from './alerts';
 import { registerAllIpcHandlers } from './ipc';
 import {
+  CustomHttpProvider,
   EastmoneyProvider,
   HithinkProvider,
   SinaProvider,
@@ -46,6 +48,8 @@ import {
   updateMuted,
   updateUiZoomFactor,
 } from './shellController';
+import { CustomProviderSettingsStore } from './storage/customProviderSettingsStore';
+import { CustomProviderTokenStore } from './storage/customProviderTokenStore';
 import { AppDatabase } from './storage/database';
 import { migrateLegacyUserDataDir } from './storage/legacyDataMigration';
 import { MonitorSettingsStore } from './storage/monitorSettingsStore';
@@ -117,6 +121,16 @@ async function initServices(): Promise<void> {
   });
   await secretStore.initialize();
   runtime.secretStore = secretStore;
+
+  const customProviderTokenStore = new CustomProviderTokenStore({
+    encryptedFilePath: path.join(userDataDir, ENCRYPTED_CUSTOM_PROVIDER_TOKEN_FILENAME),
+    safeStorage: isMacDev ? undefined : safeStorage,
+  });
+  await customProviderTokenStore.initialize();
+  runtime.customProviderTokenStore = customProviderTokenStore;
+
+  runtime.customProviderSettingsStore = new CustomProviderSettingsStore(database);
+  const initialCustomProviderConfig = runtime.customProviderSettingsStore.load();
 
   runtime.settingsStore = new ShellSettingsStore(database);
   runtime.shellSettings = runtime.settingsStore.load();
@@ -277,6 +291,10 @@ async function initServices(): Promise<void> {
     const sinaProvider = new SinaProvider();
     const eastmoneyProvider = new EastmoneyProvider();
     runtime.hithinkProvider = new HithinkProvider({ secretStore });
+    runtime.customHttpProvider = new CustomHttpProvider({
+      getConfig: () => runtime.customProviderSettingsStore!.load(),
+      getToken: () => runtime.customProviderTokenStore?.getToken() ?? null,
+    });
 
     runtime.scheduler = new PollingScheduler({
       database,
@@ -285,6 +303,8 @@ async function initServices(): Promise<void> {
       hithinkProvider: runtime.hithinkProvider,
       primaryIntradayProvider: tencentProvider,
       secondaryIntradayProvider: eastmoneyProvider,
+      customHttpProvider: runtime.customHttpProvider,
+      initialCustomProviderConfig,
       configuredIntervalSec: initialMonitorConfig.pollingIntervalSec,
       baselineMode: initialMonitorConfig.baselineMode,
       enabledCoreIndices: initialMonitorConfig.enabledCoreIndices,

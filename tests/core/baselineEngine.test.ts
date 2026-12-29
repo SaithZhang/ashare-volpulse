@@ -389,4 +389,41 @@ describe('baselineEngine (multi-day average baseline)', () => {
     expect(defaultHit.triggered).toBe(true);
     expect(defaultHit.event?.message).toBe('深证成指快速放量：斜率 +4.50%/分，区间量比 1.85x');
   });
+
+  it('isolates custom CYB scope group by default and allows explicit mapping to tx_sina or em_hithink', () => {
+    const txDay: BaselineCandidateDay = {
+      tradeDate: '2026-11-20',
+      bars: makeCompleteDaySeries(100),
+      sources: ['tencent'],
+    };
+    const customDayA: BaselineCandidateDay = {
+      tradeDate: '2026-11-23',
+      bars: makeCompleteDaySeries(120),
+      sources: ['custom'],
+    };
+    const customDayB: BaselineCandidateDay = {
+      tradeDate: '2026-11-24',
+      bars: makeCompleteDaySeries(140),
+      sources: ['custom'],
+    };
+
+    // 默认 custom 为独立组：要求 custom 时仅采信 customDayA/B，绝不混入 tencent
+    const isolated = buildMultiDayAverageBaseline([txDay, customDayA, customDayB], {
+      symbol: '399006.SZ',
+      requiredCybScopeGroup: 'custom',
+    });
+    expect(isolated).not.toBeNull();
+    expect(isolated!.sampleDates).toEqual(['2026-11-24', '2026-11-23']);
+    expect(isolated!.bars[0].cumTurnover).toBeCloseTo(130, 6);
+
+    // 显式将 custom 映射到 tx_sina 时，可与 tencent 历史日无缝合并
+    const mapped = buildMultiDayAverageBaseline([txDay, customDayA, customDayB], {
+      symbol: '399006.SZ',
+      requiredCybScopeGroup: 'tx_sina',
+      customCybScopeGroup: 'tx_sina',
+    });
+    expect(mapped).not.toBeNull();
+    expect(mapped!.sampleDates).toEqual(['2026-11-24', '2026-11-23', '2026-11-20']);
+    expect(mapped!.bars[0].cumTurnover).toBeCloseTo(120, 6);
+  });
 });

@@ -4,6 +4,8 @@ import { IPC_CHANNELS, type PreloadApi } from '../shared/ipc';
 import type {
   AlertDirection,
   AlertDispatchPayload,
+  CustomHttpProviderConfig,
+  CustomProviderTestInput,
   DesktopShellState,
   FusionTradeSide,
   HudMode,
@@ -27,6 +29,16 @@ const api: PreloadApi = {
   saveSecretApiKey: (apiKey: string) => ipcRenderer.invoke(IPC_CHANNELS.SECRET_SAVE_KEY, apiKey),
   clearSecretApiKey: () => ipcRenderer.invoke(IPC_CHANNELS.SECRET_CLEAR_KEY),
   testHithinkConnection: () => ipcRenderer.invoke(IPC_CHANNELS.SECRET_TEST_CONNECTION),
+  getCustomProviderConfig: () => ipcRenderer.invoke(IPC_CHANNELS.CUSTOM_PROVIDER_GET_CONFIG),
+  saveCustomProviderConfig: (patch: Partial<CustomHttpProviderConfig>) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CUSTOM_PROVIDER_SAVE_CONFIG, patch),
+  getCustomProviderTokenStatus: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.CUSTOM_PROVIDER_GET_TOKEN_STATUS),
+  saveCustomProviderToken: (token: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CUSTOM_PROVIDER_SAVE_TOKEN, token),
+  clearCustomProviderToken: () => ipcRenderer.invoke(IPC_CHANNELS.CUSTOM_PROVIDER_CLEAR_TOKEN),
+  testCustomProviderConnection: (input?: CustomProviderTestInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CUSTOM_PROVIDER_TEST_CONNECTION, input),
   getDatabaseRetentionStats: () => ipcRenderer.invoke(IPC_CHANNELS.DB_GET_RETENTION_STATS),
 
   getMarketState: () => ipcRenderer.invoke(IPC_CHANNELS.MARKET_GET_STATE),

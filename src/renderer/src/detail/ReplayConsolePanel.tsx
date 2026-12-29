@@ -24,6 +24,7 @@ import {
   formatBaselineCopy,
   formatClockTime,
   formatPrice,
+  formatProviderLabel,
   formatReplaySignal,
   formatSignedPct,
   formatSignedTurnover,
@@ -954,7 +955,13 @@ export function ReplayConsoleContent({
                   ? `${baselineCopy.comparisonLabel}（${replayState?.prevTradeDate ?? '无'}）`
                   : `基线日：${replayState?.prevTradeDate ?? '无'}`}{' '}
               · 源：
-              {market.status.activeIntradayProvider ?? '本地 SQLite'} · 当前推演时刻：
+              {market.status.activeIntradayProvider
+                ? formatProviderLabel(
+                    market.status.activeIntradayProvider,
+                    market.status.customProviderDisplayName
+                  )
+                : '本地 SQLite'}{' '}
+              · 当前推演时刻：
               {currentTimeLabel}
             </span>
             {market.status.degradedReasons.length > 0 && (
