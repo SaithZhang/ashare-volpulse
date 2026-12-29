@@ -42,6 +42,9 @@ Windows 桌面端 A 股盘中实时能量看板（**紧凑悬浮窗 HUD + 可展
 
 ## Git 分支、提交与发版约束
 
-- **独立分支开发**：所有新的 `feature` 与 `bugfix` 实施前，先从基线分支（默认 `main`）新建并切换到独立分支（命名约定 `feat/<slug>`、`fix/<slug>`），不在 `main` 上直接实施业务改动。
+- **个人 Fork 的基线**：本仓库已有 `stable` 时，公共改动从 `stable` 起步，个人策略从 `dev/strategy` 起步。沿用下方 `feat/*`、`fix/*` 开发流程。个人策略默认留在本地，明确选中、验证通过的改动才进入 `stable`。
+- **分发**：朋友用 `release/friends`，爸爸用 `release/dad`。分别固定到准备交付的版本，升级时从 `stable` 单独快进。遇到分叉先检查差异，保留各自改动。按对象和提交区分打包输出目录，交付前核对包内不含密钥、自选、数据库或个人配置。Git 分支不会隔离同一电脑上的应用数据。
+- **外部改动**：原作者用 `upstream/main`，网友用 `<作者>/main`。只拉取时用 `git fetch --no-tags <远端>`。`patch/<作者>-<主题>` 固定待审的外部提交，审阅与已接入版本之间的差异。需要接入时在目标基线新建开发分支试合，分发仍走上述流程。
+- **独立分支开发**：所有新的 `feature` 与 `bugfix` 实施前，先从基线分支（个人 Fork 按上文选择，其他情况默认 `main`）新建并切换到独立分支（命名约定 `feat/<slug>`、`fix/<slug>`），不在 `main` 上直接实施业务改动。
 - **及时本地提交（工作留痕）与禁止自推**：实施过程中按可验证的逻辑节点及时暂存并在本地 `git commit` 留痕（每次 `feature`/`bugfix` 提交节点须通过类型检查与对应测试，提交信息遵循 Conventional Commits）；**严禁自行执行 `git push` 推送到远端**（包含分支与 Tag），远端推送须等待用户明确指令。
 - **Tag 同步 CHANGELOG**：每次新增 Git Tag 前，必须先更新根目录 [`CHANGELOG.md`](CHANGELOG.md)（沿用 Keep a Changelog 格式，按版本与日期补充对应变更条目），将 `CHANGELOG.md` 变更纳入提交后再创建对应 Tag。

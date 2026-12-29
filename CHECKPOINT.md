@@ -141,3 +141,11 @@ IntradayMarketDesk 的 `/api/eastmoney` 依次尝试三个主机均失败并返�
 在 `feat/strategy-t-replay` 的 `1f3c23b` 用本机已部署的 v0.4.0 源码为朋友打包，保留双模式复盘。未合并其他分支的后续策略或行情源改动。通过 `APP_VERSION=0.4.0 npm run package:win -- -c.win.signExecutable=false -c.extraResources=LICENSE` 构建，显式指定版本以免脚本取到旧标签。成品 `release/ashare-volpulse-0.4.0-win-x64.zip` 含使用说明和依赖许可，未签名、未发布。SHA-256 为 `e6a5ffa27e556793f6e1cd6f55ddb7588b3e1886633600189a02c82866b4ba09`。
 
 类型检查、340 项测试、生产构建、12 月 28 日两种基线的全天只读回放通过。已核验 Electron 45.4.1 官方运行时校验值、EXE 架构与版本、ZIP 完整性和应用文件清单。包内主进程、预加载和界面文件与本机安装版一致。用 macOS Electron 在隔离目录加载包内 app.asar，验证看板渲染、托盘初始化、空自选、无密钥及公开行情写入。下一步在 Windows x64 干净目录解压实测启动、托盘与系统通知。
+
+## 2026-12-29 个人 Fork 分支
+
+当前分支 `stable` 从 `feat/strategy-t-replay` 的 `52113f5` 建立。以本节所在提交为 `release/friends`、`release/dad` 和 `dev/strategy` 的共同起点。应用代码与上面的 Windows 包一致，分发与开发约定见 [AGENTS.md](AGENTS.md#git-分支提交与发版约束)。保留原有 `main`、`local/macos-deploy` 和各开发分支。未推送、部署或另行发包。
+
+- 新增原作者远端，其他副本可用 `git remote add --no-tags -t main upstream https://github.com/LostMoonkin/ashare-volpulse.git` 和 `git fetch upstream` 恢复。当前 `upstream/main` 为 `b92d7be`，已接入至 `b927462`。
+- 沿用 `harryzhu123` 远端。当前 `harryzhu123/main` 为 `6845b81`。从已接入的 `4830a8f` 到 `patch/harryzhu123-fusion-1228` 固定的 `3dac1c8` 只有策略说明和实现两次提交，未包括后续五股回测材料。用 `git diff 4830a8f..patch/harryzhu123-fusion-1228` 查看。
+- 本地公共代码通过类型检查和 340 项测试。`git merge-tree` 预检原作者更新和网友补丁分别有 4、7 个文件冲突，均未合入。若要试用这份补丁，下一步从 `dev/strategy` 开独立功能分支，先核对策略引擎和本地双模式复盘的兼容性。
