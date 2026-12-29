@@ -173,6 +173,16 @@ export function WatchlistPanel({
   const searchReqIdRef = useRef<number>(0);
 
   const existingSymbols = new Set(watchlistRows.map((w) => w.symbol));
+  const defaultChoice = globalConfig?.fusionStrategy?.etfStrategy ?? 'A';
+  const openStrategy = (symbol: string) => {
+    const open = market?.fusion?.positions.find((p) => p.symbol === symbol && p.status === 'OPEN');
+    return open ? open.entryConfig?.etfStrategy ?? 'A' : null;
+  };
+  const entryStrategy = entryDraft && resolveFusionSymbolStrategy(entryDraft.symbol) === 'etf_dual_t_mutex'
+    ? openStrategy(entryDraft.symbol) ?? parseOverride(
+        watchlistRows.find((r) => r.symbol === entryDraft.symbol)?.customThresholdsJson ?? null
+      ).etfStrategy ?? defaultChoice
+    : null;
 
   // 同步模态框开关状态至主进程，并在弹窗打开时用 Esc 仅关闭弹窗而不隐藏整个详情窗口
   useEffect(() => {
@@ -306,6 +316,16 @@ export function WatchlistPanel({
     try {
       const next = await window.api.updateWatchlistItem({ symbol, alertEnabled });
       onWatchlistChanged(next);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleEtfStrategy = async (symbol: string, value: string) => {
+    setErrorMsg(null);
+    try {
+      const etfStrategy = value === 'A' || value === 'D' ? value : null;
+      onWatchlistChanged(await window.api.updateWatchlistItem({ symbol, etfStrategy }));
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     }
@@ -537,14 +557,17 @@ export function WatchlistPanel({
               const turnover = resolveSymbolTurnover(snap);
               const badge = formatVolumeState(snap?.metrics?.volumeState);
               const parsedOv = parseOverride(row.customThresholdsJson);
-              const hasCustom = Object.keys(parsedOv).some((key) => key !== 'fusionEnabled');
+              const hasCustom = Object.keys(parsedOv).some(
+                (key) => !['fusionEnabled', 'etfStrategy', 'etfStrategySince'].includes(key)
+              );
               const fusionRowEnabled =
                 typeof parsedOv.fusionEnabled === 'boolean' ? parsedOv.fusionEnabled : true;
               const fState = market?.fusion?.symbolStates[row.symbol.toUpperCase()] ?? null;
-              const symStrategy = globalConfig?.fusionStrategy?.enabled
-                ? resolveFusionSymbolStrategy(row.symbol)
-                : null;
-              const isEtfSym = symStrategy === 'etf_dual_t_mutex';
+              const strategy = resolveFusionSymbolStrategy(row.symbol);
+              const symStrategy = globalConfig?.fusionStrategy?.enabled ? strategy : null;
+              const isEtfSym = strategy === 'etf_dual_t_mutex';
+              const selected = parsedOv.etfStrategy ?? defaultChoice;
+              const current = isEtfSym ? openStrategy(row.symbol) : null;
               const toneClass = getSignedToneClass(pct);
 
               return (
@@ -575,17 +598,27 @@ export function WatchlistPanel({
                       {turnover !== null ? formatTurnover(turnover) : '待拉取/降级'}
                     </span>
                     <span className={`badge badge-compact badge-${badge.tone}`}>{badge.label}</span>
-                    {symStrategy !== null && (
-                      <span
-                        className="scope-tag"
-                        title={
-                          isEtfSym
-                            ? '适用 etf_dual_t_mutex（正反 T 单户 T+1 互斥）'
-                            : '适用 fusion_high_avg_ref（仅正 T，不含反 T）'
-                        }
-                      >
-                        {isEtfSym ? 'ETF双T' : '个股正T'}
-                      </span>
+                    {isEtfSym ? (
+                      <>
+                        <select
+                          className="wl-etf-strategy"
+                          aria-label={row.symbol + ' 做 T 策略'}
+                          title="下一笔使用所选策略。A 要求近三分钟贴线，D 采用 12.28 互斥版。"
+                          value={parsedOv.etfStrategy ?? ''}
+                          onChange={(e) => void handleEtfStrategy(row.symbol, e.target.value)}
+                        >
+                          <option value="">默认 · {defaultChoice}</option>
+                          <option value="A">A 经典</option>
+                          <option value="D">D 12.28</option>
+                        </select>
+                        {current && current !== selected && (
+                          <span className="badge badge-compact badge-warn">
+                            本笔 {current} → 下笔 {selected}
+                          </span>
+                        )}
+                      </>
+                    ) : symStrategy && (
+                      <span className="scope-tag">个股正T</span>
                     )}
                     {fState && fState.enabled && (
                       <span
@@ -739,7 +772,8 @@ export function WatchlistPanel({
             }}
           >
             <h3 id="entry-title" className="panel-title">
-              {entryDraft.symbol} · {entryDraft.side === 'REV' ? '登记反 T 卖出' : '登记正 T 买入'}
+              {entryDraft.symbol} · {entryStrategy && entryStrategy + ' · '}
+              {entryDraft.side === 'REV' ? '登记反 T 卖出' : '登记正 T 买入'}
             </h3>
             <label className="form-field">
               <span>实际成交价（仅用于跟踪提醒，不会下单）</span>

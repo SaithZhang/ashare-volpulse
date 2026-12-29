@@ -32,6 +32,7 @@ export function FusionStrategySection({
       patch.preset && patch.preset !== cfg.preset
         ? {
             ...getFusionPresetConfig(patch.preset),
+            etfStrategy: cfg.etfStrategy,
             enabled: cfg.enabled,
             popupWindowEnabled: cfg.popupWindowEnabled,
             etfReverseEnabled: cfg.etfReverseEnabled,
@@ -78,7 +79,7 @@ export function FusionStrategySection({
         <div>
           <div className="setting-label">启用自选标的做 T 实时监控</div>
           <div className="setting-desc">
-            自动按标的类别分流：<strong>场内 ETF</strong> 运行 <code>etf_dual_t_mutex</code>（正反 T 单户 T+1 互斥），<strong>A 股个股</strong> 仅运行 <code>fusion_high_avg_ref</code>（纯正 T）。开启后默认监控全部适用自选，补采上证50和中证1000。
+            场内 ETF 的正反 T 互斥，共用同一份可卖底仓。个股只做正 T。开启后默认监控全部适用自选，补采上证50和中证1000。
             <br />信号按触发价自动记录模拟仓位，不读取券商账户、不下单。请自行核对可卖底仓与资金，未成交可在自选股中清除记录。
           </div>
         </div>
@@ -131,7 +132,28 @@ export function FusionStrategySection({
 
       <div className="setting-row">
         <div>
-          <div className="setting-label">策略参数预设</div>
+          <div className="setting-label">ETF 默认策略</div>
+          <div className="setting-desc">
+            可在自选股逐只指定。切换从下一根收完的分钟线生效，已开的 T 始终按原策略和参数退出。
+            <br />A 要求近 3 分钟贴近均价线。D 取消这项要求，使用 12.28 互斥版固定参数，
+            增加正 T 45 分钟二冲、缩量回落及高点回撤退出，反 T 增加深跌反弹买回。
+          </div>
+        </div>
+        <div className="segmented-group">
+          {(['A', 'D'] as const).map((choice) => (
+            <button key={choice} type="button" disabled={savingMonitor}
+              className={`seg-btn ${(cfg.etfStrategy ?? 'A') === choice ? 'active' : ''}`}
+              onClick={() => void patchFusion({ etfStrategy: choice })}
+            >
+              {choice === 'A' ? 'A 经典' : 'D 12.28'}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="setting-row">
+        <div>
+          <div className="setting-label">A 与个股参数预设</div>
           <div className="setting-desc">
             标准版的均价线缓冲为 0.2%，二次试探等待 60 分钟。另一套参数分别为 0.1% 和 45 分钟。
           </div>
@@ -157,7 +179,7 @@ export function FusionStrategySection({
       </div>
 
       <div className="setting-row setting-row-stack">
-        <div className="setting-label">桌面版入场需在近 3 分钟贴近均价线（含 ETF）</div>
+        <div className="setting-label">A 与个股当前参数</div>
         <div className="setting-desc">
           开仓窗 <code>09:45–14:30</code> · 滚动量比 <code>{cfg.etfShrinkTh} → {cfg.etfExpandTh}x</code>（跃升 ≥ {cfg.etfTurnDelta}，上限 {cfg.etfSpikeCap}x）·
           正 T 硬止损 <strong>{(cfg.stopLoss * 100).toFixed(1)}%</strong> / ETF 反 T 防卖飞 <strong>+{Math.abs(cfg.revStopLoss * 100).toFixed(1)}%</strong> ·

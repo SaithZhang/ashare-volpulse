@@ -14,6 +14,8 @@ import {
   formatBaselineCopy,
   getElapsedSecondsInMinute,
   resolveAlertConfig,
+  minuteIndexToLabel,
+  shanghaiToTimestampMs,
   timestampToMinuteIndex,
   type AlertRuleConfig,
   type BaselineMode,
@@ -68,6 +70,7 @@ import type { AppDatabase } from '../storage/database';
 import {
   parseWatchlistAlertOverride,
   parseWatchlistFusionEnabled,
+  parseEtfSelection,
   parseWatchlistThresholdRules,
 } from '../storage/watchlistService';
 import {
@@ -115,6 +118,7 @@ export interface DashboardBuildContext {
   enabledCoreIndices: readonly CoreIndexSymbol[];
   enabledOptionalIndices: readonly OptionalIndexSymbol[];
   watchlistItems: readonly WatchlistItemRow[];
+  fusionWatchlistItems?: readonly WatchlistItemRow[];
 }
 
 export interface StoppedFallbackContext {
@@ -210,6 +214,7 @@ export class DashboardStateBuilder {
     tradeDate: string;
     price: number;
     side?: 'FWD' | 'REV';
+    etfStrategy?: FusionStrategyConfig['etfStrategy'];
     nowMs: number;
   }): FusionPositionRow {
     const snap = this.store.latestSnapshots.get(params.symbol.trim().toUpperCase());
@@ -221,6 +226,7 @@ export class DashboardStateBuilder {
       minuteIndex,
       price: params.price,
       side: params.side,
+      etfStrategy: params.etfStrategy,
       nowMs: params.nowMs,
     });
     if (!this.isStopped()) {
@@ -495,12 +501,20 @@ export class DashboardStateBuilder {
       degradedReasons.push('FUSION_MARKET_NOT_ALIGNED');
     }
 
+    // 取 K 线的实际收盘时刻。13:00 时最新已闭合分钟仍为 11:29。
+    let closedAt = 0;
+    if (ctx.displayTradeDate && lastClosedIndex !== null && lastClosedIndex >= 0) {
+      const [hh, mm] = minuteIndexToLabel(lastClosedIndex).split(':').map(Number);
+      closedAt = shanghaiToTimestampMs(ctx.displayTradeDate, hh, mm) + 60_000;
+    }
+    // 网络请求期间可能切换策略。仅刷新本轮已有标的的做 T 配置，避免将新增自选混入在途行情。
+    const latest = new Map((ctx.fusionWatchlistItems ?? ctx.watchlistItems).map((w) => [w.symbol, w]));
     const fusionSymbols: FusionSymbolEvaluationInput[] = (fusionEnabled ? watchlist : []).map((symbolState) => {
-      const cfgItem = ctx.watchlistItems.find(
-        (item) => item.symbol.trim().toUpperCase() === symbolState.symbol.trim().toUpperCase()
-      );
+      const cfgItem = latest.get(symbolState.symbol.toUpperCase());
       const snap = symbolState.quote;
-      const enabled = cfgItem ? parseWatchlistFusionEnabled(cfgItem) : true;
+      const enabled = cfgItem ? parseWatchlistFusionEnabled(cfgItem) : false;
+      const { etfStrategy, etfStrategySince } = parseEtfSelection(cfgItem);
+      const since = Math.max(etfStrategySince ?? 0, etfStrategy ? 0 : fusionConfig.etfStrategySince ?? 0);
       const snapshotValid = isCurrent(snap);
       const bars = lastClosedIndex === null
         ? symbolState.todaySeries
@@ -514,6 +528,8 @@ export class DashboardStateBuilder {
       return {
         symbol: symbolState.symbol,
         name: symbolState.name,
+        etfStrategy,
+        entryAfterSwitchReady: !since || closedAt > since,
         enabled,
         snapshotValid,
         price: snap?.price ?? null,

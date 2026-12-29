@@ -1,5 +1,6 @@
 import {
   DEFAULT_FUSION_STRATEGY_CONFIG,
+  FusionStrategyEngine,
   formatFusionPrice,
   resolveFusionSymbolStrategy,
 } from '../../core/fusionStrategyEngine';
@@ -16,6 +17,7 @@ import type {
   FusionPositionRow,
   FusionTradeSide,
 } from '../../shared/types';
+import { parseEtfSelection } from '../storage/watchlistService';
 import type { MainIpcContext } from './types';
 
 /** 注册 Fusion 做 T 持仓管理、手动登记、模拟弹窗测试与弹窗关闭 IPC */
@@ -72,52 +74,14 @@ export function registerFusionIpcHandlers(ctx: MainIpcContext): void {
       if (!runtime.database) return [];
       const nowMs = Date.now();
       const tradeDate = getShanghaiParts(nowMs).dateStr;
-      const isEtf = strategyId === 'etf_dual_t_mutex';
-      const watchlistName =
-        runtime.database.getWatchlist().find((w) => w.symbol.toUpperCase() === normalized)?.name ??
-        normalized;
-      runtime.database.upsertFusionPosition({
-        symbol: normalized,
-        name: watchlistName,
-        status: 'OPEN',
-        side: resolvedSide,
-        availShares: resolvedSide === 'REV' ? 0 : 1,
-        frozenShares: resolvedSide === 'FWD' && isEtf ? 1 : 0,
-        settlementDate: tradeDate,
-        entryDate: tradeDate,
-        entryMinuteIndex: timestampToMinuteIndex(nowMs) ?? 0,
-        entryPrice: price,
-        entryDayMaxPrice: price,
-        entryDayMinPrice: price,
-        holdTradingDays: 0,
-        lastEvalDate: tradeDate,
-        lastEvalMinuteIndex: timestampToMinuteIndex(nowMs),
-        refHigh: price,
-        seenPullback: false,
-        troughSinceHigh: price,
-        inSurge: false,
-        surgeStartMinuteIndex: null,
-        surgeMaxPrice: null,
-        surgeVolSum: 0,
-        surgeVolCount: 0,
-        seenAboveVwap: resolvedSide === 'FWD',
-        belowVwapCount: 0,
-        refLow: price,
-        seenBounce: false,
-        peakSinceLow: price,
-        inDipRetest: false,
-        retestStartMinuteIndex: null,
-        retestMinPrice: null,
-        retestVolSum: 0,
-        retestVolCount: 0,
-        seenBelowVwap: resolvedSide === 'REV',
-        aboveVwapCount: 0,
-        pendingExitReason: null,
-        entriesTodayDate: tradeDate,
-        entriesTodayCount: resolvedSide === 'FWD' ? 1 : 0,
-        revEntriesTodayCount: resolvedSide === 'REV' ? 1 : 0,
-        updatedAt: nowMs,
-      });
+      const item = runtime.database.getWatchlist().find((w) => w.symbol.toUpperCase() === normalized);
+      const engine = new FusionStrategyEngine(runtime.monitorSettingsStore?.load().fusionStrategy);
+      engine.hydrate(tradeDate, runtime.database.getFusionPositions(), []);
+      runtime.database.upsertFusionPosition(engine.recordManualEntry({
+        symbol: normalized, name: item?.name ?? normalized, side: resolvedSide,
+        tradeDate, minuteIndex: timestampToMinuteIndex(nowMs), price, nowMs,
+        etfStrategy: parseEtfSelection(item).etfStrategy,
+      }));
       return runtime.database.getFusionPositions();
     }
   );

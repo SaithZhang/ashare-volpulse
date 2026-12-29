@@ -3,6 +3,7 @@ import { AppDatabase } from '../../src/main/storage/database';
 import {
   WatchlistService,
   parseWatchlistAlertOverride,
+  parseEtfSelection,
   parseWatchlistThresholdRules,
 } from '../../src/main/storage/watchlistService';
 
@@ -21,6 +22,27 @@ afterEach(() => {
 });
 
 describe('WatchlistService', () => {
+  it('逐只切换和恢复默认保留单只开关、阈值与其他自选，拒绝个股或未知策略', () => {
+    const db = createMemoryDb();
+    const service = new WatchlistService(db);
+    const symbol = '588000.SH';
+    service.add({ symbol, name: 'ETF' });
+    service.add({ symbol: '159915.SZ', name: '另一只' });
+    service.add({ symbol: '600519.SH', name: '个股' });
+    const customThresholds = { fusionEnabled: false, priceAbove: 1.234, cooldownMinutes: 7 };
+    const original = service.update({ symbol, alertEnabled: false, customThresholds });
+    const changed = service.update({ symbol, etfStrategy: 'D' });
+    expect(changed.slice(1)).toEqual(original.slice(1));
+    expect(changed[0].alertEnabled).toBe(false);
+    expect(JSON.parse(changed[0].customThresholdsJson!)).toMatchObject({ ...customThresholds, etfStrategy: 'D' });
+    const selected = parseEtfSelection(changed[0]);
+    expect(selected.etfStrategySince).toBeGreaterThan(0);
+    expect(parseEtfSelection(service.update({ symbol, customThresholds: null })[0])).toEqual(selected);
+    expect(parseEtfSelection(service.update({ symbol, etfStrategy: null })[0]).etfStrategy).toBeUndefined();
+    expect(() => service.update({ symbol: '600519.SH', etfStrategy: 'D' })).toThrow();
+    expect(() => service.update({ symbol, etfStrategy: 'E' as 'D' })).toThrow();
+  });
+
   it('supports add, deduplication, reorder, per-symbol alert toggle, custom thresholds, and delete', () => {
     const db = createMemoryDb();
     const service = new WatchlistService(db);

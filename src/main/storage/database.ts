@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { DEFAULT_RETENTION_TRADING_DAYS } from '../../shared/constants';
+import { MonitorSettingsStore } from './monitorSettingsStore';
+import { DEFAULT_RETENTION_TRADING_DAYS, isExchangeFundSymbol } from '../../shared/constants';
 import type {
   AlertDirection,
   AlertEventInput,
@@ -277,6 +278,8 @@ export class AppDatabase {
     }>;
     const fusionColNames = new Set(fusionColumns.map((col) => col.name));
     const fusionExtraColumns: ReadonlyArray<readonly [string, string]> = [
+      ['entry_config_json', 'TEXT'],
+      ['tracking_json', 'TEXT'],
       ['side', "TEXT NOT NULL DEFAULT 'FWD'"],
       ['avail_shares', 'INTEGER NOT NULL DEFAULT 1'],
       ['frozen_shares', 'INTEGER NOT NULL DEFAULT 0'],
@@ -297,6 +300,18 @@ export class AppDatabase {
     for (const [colName, colDef] of fusionExtraColumns) {
       if (!fusionColNames.has(colName)) {
         this.db.exec(`ALTER TABLE fusion_positions ADD COLUMN ${colName} ${colDef};`);
+      }
+    }
+
+    // 旧版只有 A，升级时即锁定当前预设，包含已暂停监控或已移出自选的在跟踪 ETF。
+    const legacy = this.db.prepare(
+      "SELECT symbol FROM fusion_positions WHERE status = 'OPEN' AND entry_config_json IS NULL"
+    ).all() as { symbol: string }[];
+    if (legacy.length) {
+      const config = new MonitorSettingsStore(this).load().fusionStrategy;
+      const pin = this.db.prepare('UPDATE fusion_positions SET entry_config_json = ? WHERE symbol = ?');
+      for (const { symbol } of legacy) {
+        if (isExchangeFundSymbol(symbol)) pin.run(JSON.stringify({ ...config, etfStrategy: 'A' }), symbol);
       }
     }
 
@@ -808,7 +823,7 @@ export class AppDatabase {
                 ref_low, seen_bounce, peak_since_low, in_dip_retest, retest_start_minute_index,
                 retest_min_price, retest_vol_sum, retest_vol_count, seen_below_vwap, above_vwap_count,
                 pending_exit_reason, entries_today_date, entries_today_count, rev_entries_today_count,
-                updated_at
+                entry_config_json, tracking_json, updated_at
          FROM fusion_positions
          ORDER BY updated_at DESC, symbol ASC`
       )
@@ -852,6 +867,8 @@ export class AppDatabase {
       entries_today_date: string | null;
       entries_today_count: number;
       rev_entries_today_count: number | null;
+      entry_config_json: string | null;
+      tracking_json: string | null;
       updated_at: number;
     }>;
 
@@ -895,6 +912,8 @@ export class AppDatabase {
       entriesTodayDate: r.entries_today_date,
       entriesTodayCount: r.entries_today_count,
       revEntriesTodayCount: r.rev_entries_today_count ?? 0,
+      ...(r.entry_config_json ? { entryConfig: JSON.parse(r.entry_config_json) } : {}),
+      ...(r.tracking_json ? { tracking: JSON.parse(r.tracking_json) } : {}),
       updatedAt: r.updated_at,
     }));
   }
@@ -914,9 +933,9 @@ export class AppDatabase {
            ref_low, seen_bounce, peak_since_low, in_dip_retest, retest_start_minute_index,
            retest_min_price, retest_vol_sum, retest_vol_count, seen_below_vwap, above_vwap_count,
            pending_exit_reason, entries_today_date, entries_today_count, rev_entries_today_count,
-           updated_at
+           entry_config_json, tracking_json, updated_at
          )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(symbol) DO UPDATE SET
            name = excluded.name,
            status = excluded.status,
@@ -956,6 +975,8 @@ export class AppDatabase {
            entries_today_date = excluded.entries_today_date,
            entries_today_count = excluded.entries_today_count,
            rev_entries_today_count = excluded.rev_entries_today_count,
+           entry_config_json = excluded.entry_config_json,
+           tracking_json = excluded.tracking_json,
            updated_at = excluded.updated_at`
       )
       .run(
@@ -998,6 +1019,8 @@ export class AppDatabase {
         row.entriesTodayDate,
         row.entriesTodayCount,
         row.revEntriesTodayCount,
+        row.entryConfig ? JSON.stringify(row.entryConfig) : null,
+        row.tracking ? JSON.stringify(row.tracking) : null,
         row.updatedAt
       );
   }

@@ -19,6 +19,7 @@ import type {
   WatchlistItemRow,
 } from '../../shared/types';
 import { loadMarketTotalMultiDayBaseline } from '../storage/baselineLoader';
+import { parseEtfSelection } from '../storage/watchlistService';
 import type { AppDatabase } from '../storage/database';
 import { loadMarketTotalPredictionProfile } from '../storage/predictionProfileLoader';
 import { resolvePrevReplayTradeDate } from './dayReplayEngine';
@@ -59,7 +60,7 @@ export class StrategyReplay {
   load(date: string, settings?: FusionStrategyConfig): void {
     const items = this.db.getWatchlist().filter((item) => resolveFusionSymbolStrategy(item.symbol));
     const config = new FusionStrategyEngine({ ...settings, enabled: true }).getConfig();
-    const key = JSON.stringify([config, items.map(({ symbol, name }) => [symbol, name])]);
+    const key = JSON.stringify([config, items.map((item) => [item.symbol, item.name, parseEtfSelection(item).etfStrategy])]);
     if (this.cacheKey !== key) this.invalidate();
     this.cacheKey = key;
     const dates = this.db.getRecordedBarDates().filter((d) => d <= date).sort();
@@ -129,8 +130,9 @@ export class StrategyReplay {
     const predictionProfile = loadMarketTotalPredictionProfile(this.db, tradeDate);
     const baseline5dBars = loadMarketTotalMultiDayBaseline(this.db, tradeDate)?.bars ?? null;
     if (!baseline5dBars) warn('缺少多日基线，无法评估午后量能出场条件');
-    const stocks = items.map(({ symbol, name }) => ({
-      symbol, name, ...series(symbol), history: [] as IntradayBarRow[],
+    const stocks = items.map((item) => ({
+      symbol: item.symbol, name: item.name, etfStrategy: parseEtfSelection(item).etfStrategy,
+      ...series(item.symbol), history: [] as IntradayBarRow[],
     }));
     const change = (index: typeof sse50, t: number) =>
       computeChangePct(index.byMinute.get(t)?.price, index.prevClose);
@@ -158,6 +160,7 @@ export class StrategyReplay {
         }
         stock.history.push(cur);
         symbols.push({
+          etfStrategy: stock.etfStrategy,
           symbol: stock.symbol, name: stock.name, enabled: true, snapshotValid: true,
           price: cur.price, prevClose: stock.prevClose, minuteIndex,
           cumVolume: cur.cumVolume, cumTurnover: cur.cumTurnover, todayBars: stock.history,

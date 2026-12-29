@@ -133,7 +133,7 @@ export function formatReplaySignal(signal: ReplayFusionSignal) {
   return {
     badge: meta.limitBlocked ? '缓' : buy ? 'B' : 'S',
     color: meta.limitBlocked ? '#e3b341' : buy ? '#ff7b72' : '#56d364',
-    title: reverse ? getFusionSignalTitle(meta, eventType) : buy ? '正T买入' : '正T卖出',
+    title: reverse || meta.etfStrategy ? getFusionSignalTitle(meta, eventType) : buy ? '正T买入' : '正T卖出',
     price: formatFusionPrice(meta.triggerPrice, symbol),
     time: formatClockTime(signal.createdAt),
     reason: typeof meta.ruleSummary === 'string' && meta.ruleSummary ? meta.ruleSummary : signal.message,

@@ -100,7 +100,7 @@ export function ReplayTradeList({ active, state, selectedSymbol, onJump, onFullD
           <div className="trade-row" key={entry.tradeDate + '/' + entry.id}>
             <div className="trade-line">
               <strong>{entry.name} <span className="replay-signal-note">{entry.symbol}</span></strong>
-              <span>{entry.fusionMeta.tradeSide === 'REV' ? '反 T' : '正 T'}</span>
+              <span>{entry.fusionMeta.etfStrategy} {entry.fusionMeta.tradeSide === 'REV' ? '反 T' : '正 T'}</span>
               <span>{qty ? qty.toLocaleString('zh-CN') + (isExchangeFundSymbol(entry.symbol) ? ' 份' : ' 股')
                 : valid ? '不足一手，未计盈亏' : '—'}</span>
               {leg(entry)}

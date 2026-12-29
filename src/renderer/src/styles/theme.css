@@ -1033,6 +1033,17 @@ body,
   flex-wrap: wrap;
 }
 
+.wl-etf-strategy {
+  color-scheme: dark;
+  color: var(--text-primary);
+  background: rgba(88, 166, 255, 0.1);
+  border: 1px solid rgba(88, 166, 255, 0.4);
+  border-radius: 5px;
+  padding: 3px 4px;
+  font: inherit;
+  cursor: pointer;
+}
+
 .wl-col-quote > span {
   white-space: nowrap;
 }

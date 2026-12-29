@@ -42,6 +42,10 @@ export type FusionOvernightGate = 'always' | 'above_vwap';
 
 /** Fusion 做 T 出场原因枚举 */
 export type FusionExitReason =
+  | 'RETEST_45'
+  | 'TRAILING_DRAWDOWN'
+  | 'SHRINK_BREAKOUT'
+  | 'REV_DEEP_REBOUND'
   | 'STOP_LOSS'
   | 'ACT15_T2_VWAP_BREAK'
   | 'ACT15_T1_NO_NEW_HIGH'
@@ -56,8 +60,12 @@ export type FusionExitReason =
   | 'REV_NEXT_DAY_FORCE_T1'
   | 'REV_EOD_FORCE_T0';
 
+export type EtfStrategy = 'A' | 'D';
+
 /** Fusion 做 T 策略全局配置（对齐 fusion_high_avg_ref.py 与 etf_dual_t_mutex.py） */
 export interface FusionStrategyConfig {
+  etfStrategy?: EtfStrategy;
+  etfStrategySince?: number;
   enabled: boolean;
   popupWindowEnabled: boolean;
   preset: FusionStrategyPreset;
@@ -120,6 +128,7 @@ export interface FusionStrategyConfig {
 
 /** Fusion 做 T 信号结构化元信息（序列化存入 alert_events.fusion_meta_json） */
 export interface FusionAlertMeta {
+  etfStrategy?: EtfStrategy;
   action: 'BUY' | 'SELL';
   preset: FusionStrategyPreset;
   /** 触发策略标识（兼容历史未写入该字段的落库记录） */
@@ -142,8 +151,31 @@ export interface FusionAlertMeta {
   invalidation: string;
 }
 
+export interface FusionRetest {
+  wait: 45 | 60;
+  reference: number;
+  other: number | null;
+  armed: boolean;
+  start: number | null;
+  extreme: number;
+  total: number;
+  count: number;
+}
+
+/** 分方向持久化。峰值时钟按交易分钟计，跨日不包含午休和隔夜。 */
+export interface FusionTracking {
+  peak?: number;
+  peakAt?: number;
+  shrinkAt?: number;
+  retraces?: number;
+  probes?: FusionRetest[];
+}
+
 /** fusion_positions 表记录（跨重启与隔夜 T+1 实盘单户互斥持仓状态跟踪） */
 export interface FusionPositionRow {
+  /** ETF 从开仓到退出沿用同一份参数，跟踪总开关仍按实时设置。 */
+  entryConfig?: FusionStrategyConfig;
+  tracking?: FusionTracking;
   symbol: string;
   name: string;
   status: 'OPEN' | 'CLOSED';
@@ -191,6 +223,8 @@ export interface FusionPositionRow {
 
 /** 单只自选股实时 Fusion 做 T 状态视图（供 HUD 与自选股列表展示） */
 export interface FusionSymbolLiveState {
+  nextEtfStrategy?: EtfStrategy;
+  etfStrategy?: EtfStrategy;
   enabled: boolean;
   strategyId: FusionStrategyId | null;
   inPosition: boolean;
@@ -718,6 +752,8 @@ export interface MonitorConfig {
 
 /** 单只自选股自定义告警阈值覆写（序列化存入 watchlist.custom_thresholds_json） */
 export interface WatchlistThresholdOverride extends SymbolThresholdRules {
+  etfStrategy?: EtfStrategy;
+  etfStrategySince?: number;
   slopeWindow?: SlopeWindowOption;
   surgeSlopeThreshold?: number;
   surgeMultipleThreshold?: number;
@@ -735,6 +771,7 @@ export interface WatchlistAddInput {
 }
 
 export interface WatchlistUpdateInput {
+  etfStrategy?: EtfStrategy | null;
   symbol: string;
   alertEnabled?: boolean;
   /** 传入 null 表示清除自定义阈值，恢复跟随全局默认 */

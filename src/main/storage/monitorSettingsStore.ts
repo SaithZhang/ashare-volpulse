@@ -94,6 +94,8 @@ export function sanitizeMonitorConfig(
     src.fusionStrategy?.preset && src.fusionStrategy.preset !== baseFusion.preset
       ? {
           ...getFusionPresetConfig(src.fusionStrategy.preset),
+          etfStrategy: baseFusion.etfStrategy,
+          etfStrategySince: baseFusion.etfStrategySince,
           enabled: baseFusion.enabled,
           popupWindowEnabled: baseFusion.popupWindowEnabled,
           etfReverseEnabled: baseFusion.etfReverseEnabled,
@@ -178,6 +180,11 @@ export class MonitorSettingsStore {
   update(patch: Partial<MonitorConfig>): MonitorConfig {
     const current = this.load();
     const next = sanitizeMonitorConfig(patch, current);
+    if (next.fusionStrategy) {
+      next.fusionStrategy.etfStrategySince =
+        next.fusionStrategy.etfStrategy !== current.fusionStrategy?.etfStrategy
+          ? Date.now() : current.fusionStrategy?.etfStrategySince;
+    }
     this.db.setSetting(SETTING_MONITOR_CONFIG, next);
     return next;
   }

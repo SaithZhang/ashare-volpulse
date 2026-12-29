@@ -14,11 +14,13 @@
  * - 硬止损（正 T -2%、反 T 涨 +2% 防卖飞）及涨跌停开板顺延补发均允许逐 tick 即时触发。
  */
 
+import { enhancedExit, makeProbes } from './fusionEnhancedExit';
 import { isAShareStockSymbol, isExchangeFundSymbol } from '../shared/constants';
 import type {
   AlertEventInput,
   AlertEventType,
   CollectorMode,
+  EtfStrategy,
   FusionAlertMeta,
   FusionExitReason,
   FusionMarketFilterMode,
@@ -39,6 +41,7 @@ import type { MarketPhase } from './tradingClock';
 
 /** 冠军默认配置（个股 fusion_high_avg_ref / ETF etf_dual_t_mutex 常开互斥） */
 export const DEFAULT_FUSION_STRATEGY_CONFIG: FusionStrategyConfig = {
+  etfStrategy: 'A',
   enabled: false,
   popupWindowEnabled: true,
   preset: 'high_avg_ref',
@@ -147,6 +150,9 @@ export interface FusionMarketContext {
 }
 
 export interface FusionSymbolEvaluationInput {
+  readonly etfStrategy?: EtfStrategy;
+  /** 盘中切换仅从下一个新闭合分钟开始评估开仓，不阻断已有仓位退出。 */
+  readonly entryAfterSwitchReady?: boolean;
   readonly symbol: string;
   readonly name: string;
   readonly enabled: boolean;
@@ -200,17 +206,26 @@ export function getFusionSignalTitle(
   meta: FusionAlertMeta | null | undefined,
   eventType: AlertEventType
 ): string {
+  const prefix = meta?.etfStrategy ? meta.etfStrategy + ' · ' : '';
   if (meta?.tradeSide === 'REV') {
     const isRevOpen =
       typeof meta.isEntry === 'boolean' ? meta.isEntry : eventType === 'FUSION_SELL';
-    return isRevOpen ? 'ETF反T卖开' : 'ETF反T买回';
+    return prefix + (isRevOpen ? 'ETF反T卖开' : 'ETF反T买回');
   }
-  return eventType === 'FUSION_BUY' ? '做T买入' : '做T卖出';
+  return prefix + (eventType === 'FUSION_BUY' ? '做T买入' : '做T卖出');
 }
 
 /** 获取 Fusion 出场原因的简体中文可读标签 */
 export function getFusionExitReasonLabel(reason: FusionExitReason | null | undefined): string {
   switch (reason) {
+    case 'RETEST_45':
+      return '45分钟二冲未过前高';
+    case 'TRAILING_DRAWDOWN':
+      return '高点回撤止盈';
+    case 'SHRINK_BREAKOUT':
+      return '缩量新高后连续回落';
+    case 'REV_DEEP_REBOUND':
+      return '深跌反弹买回';
     case 'STOP_LOSS':
       return '硬止损(-2%)';
     case 'ACT15_T2_VWAP_BREAK':
@@ -276,6 +291,8 @@ export function sanitizeFusionStrategyConfig(
       : base.overnightGate;
 
   return {
+    etfStrategy: src.etfStrategy === 'D' || src.etfStrategy === 'A' ? src.etfStrategy : base.etfStrategy ?? 'A',
+    etfStrategySince: Number.isSafeInteger(src.etfStrategySince) ? src.etfStrategySince : base.etfStrategySince,
     enabled: typeof src.enabled === 'boolean' ? src.enabled : base.enabled,
     popupWindowEnabled:
       typeof src.popupWindowEnabled === 'boolean'
@@ -743,12 +760,21 @@ export class FusionStrategyEngine {
       next?.preset && next.preset !== this.config.preset
         ? {
             ...getFusionPresetConfig(next.preset),
+            etfStrategy: this.config.etfStrategy,
+            etfStrategySince: this.config.etfStrategySince,
             enabled: this.config.enabled,
             popupWindowEnabled: this.config.popupWindowEnabled,
             etfReverseEnabled: this.config.etfReverseEnabled,
           }
         : this.config;
     this.config = sanitizeFusionStrategyConfig(next, base);
+  }
+
+  // A 沿用用户预设，D 使用 12.28 固定参数。开关与盘中策略选择独立。
+  private etfConfig(choice = this.config.etfStrategy ?? 'A'): FusionStrategyConfig {
+    const { enabled, popupWindowEnabled, etfReverseEnabled } = this.config;
+    const base = choice === 'D' ? DEFAULT_FUSION_STRATEGY_CONFIG : this.config;
+    return { ...base, enabled, popupWindowEnabled, etfReverseEnabled, etfStrategy: choice };
   }
 
   /** 启动或切日水合持久化持仓与当日已发 ruleKey（防止重启重复触发） */
@@ -770,7 +796,12 @@ export class FusionStrategyEngine {
 
     for (const row of rows) {
       const sym = row.symbol.trim().toUpperCase();
-      this.positions.set(sym, { ...row, symbol: sym });
+      const pos = structuredClone(row);
+      pos.symbol = sym;
+      if (pos.status === 'OPEN' && isExchangeFundSymbol(sym)) {
+        pos.entryConfig ??= this.etfConfig('A');
+      }
+      this.positions.set(sym, pos);
     }
   }
 
@@ -779,7 +810,7 @@ export class FusionStrategyEngine {
   }
 
   getPositions(): FusionPositionRow[] {
-    return [...this.positions.values()].map((p) => ({ ...p }));
+    return structuredClone([...this.positions.values()]);
   }
 
   /** 用户手动清除/忽略某只标的的跟踪状态（标记已平仓或未买入/未卖出） */
@@ -807,12 +838,19 @@ export class FusionStrategyEngine {
     minuteIndex: number | null;
     price: number;
     side?: FusionTradeSide;
+    etfStrategy?: EtfStrategy;
     nowMs: number;
   }): FusionPositionRow {
     const sym = params.symbol.trim().toUpperCase();
     const isEtf = isExchangeFundSymbol(sym);
     const resolvedSide: FusionTradeSide = isEtf && params.side === 'REV' ? 'REV' : 'FWD';
     const existing = this.positions.get(sym);
+    if (isEtf && existing?.status === 'OPEN') {
+      if (resolvedSide !== existing.side) throw new Error('请先结束原方向的做 T 跟踪');
+      existing.entryPrice = params.price;
+      existing.updatedAt = params.nowMs;
+      return structuredClone(existing);
+    }
     const sameDay = existing?.entriesTodayDate === params.tradeDate;
     const prevFwdCount = sameDay ? existing!.entriesTodayCount : 0;
     const prevRevCount = sameDay ? existing!.revEntriesTodayCount : 0;
@@ -820,6 +858,7 @@ export class FusionStrategyEngine {
     const next: FusionPositionRow = {
       ...createEmptyPosition(sym, params.name, params.nowMs, params.tradeDate),
       status: 'OPEN',
+      ...(isEtf ? { entryConfig: this.etfConfig(params.etfStrategy) } : {}),
       side: resolvedSide,
       availShares: resolvedSide === 'REV' ? 0 : 1,
       frozenShares: resolvedSide === 'FWD' && isEtf ? 1 : 0,
@@ -848,7 +887,7 @@ export class FusionStrategyEngine {
       action: resolvedSide === 'REV' ? 'SELL' : 'BUY',
       reason: resolvedSide === 'REV' ? '手动登记反T卖开' : '手动登记正T买入',
     });
-    return { ...next };
+    return structuredClone(next);
   }
 
   /**
@@ -902,6 +941,15 @@ export class FusionStrategyEngine {
         pos.seenBelowVwap = false;
         pos.aboveVwapCount = 0;
       }
+      if (pos.entryConfig?.etfStrategy === 'D') {
+        const rev = pos.side === 'REV';
+        const ref = (rev ? pos.refLow : pos.refHigh) ?? pos.entryPrice!;
+        pos.tracking = {
+          peak: pos.tracking?.peak ?? pos.entryPrice!,
+          peakAt: pos.tracking?.peakAt ?? pos.entryMinuteIndex ?? 0,
+          probes: makeProbes(rev, ref, null),
+        };
+      }
       pos.lastEvalDate = tradeDate;
       pos.lastEvalMinuteIndex = null;
     }
@@ -911,13 +959,13 @@ export class FusionStrategyEngine {
   }
 
   evaluate(input: FusionEvaluationBatchInput): FusionEvaluationBatchResult {
-    const cfg = this.config;
+    const live = this.config;
     const triggeredEvents: AlertEventInput[] = [];
     const changedPositions: FusionPositionRow[] = [];
     const symbolStates: Record<string, FusionSymbolLiveState> = {};
 
     const canEvaluateSignals =
-      cfg.enabled &&
+      live.enabled &&
       input.mode === 'LIVE' &&
       (input.phase === 'MORNING_SESSION' || input.phase === 'AFTERNOON_SESSION') &&
       !input.globalStale &&
@@ -928,6 +976,9 @@ export class FusionStrategyEngine {
       const strategyId = resolveFusionSymbolStrategy(sym);
       const isEtf = strategyId === 'etf_dual_t_mutex';
       let pos = this.positions.get(sym);
+      const selected = isEtf ? this.etfConfig(symInput.etfStrategy) : { ...live, etfStrategy: undefined };
+      const cfg = isEtf && pos?.status === 'OPEN' ? pos.entryConfig! : selected;
+      const enhanced = cfg.etfStrategy === 'D';
       let posChanged = false;
 
       if (pos && input.tradeDate) {
@@ -976,7 +1027,7 @@ export class FusionStrategyEngine {
       let statusHint: string;
       if (strategyId === null) {
         statusHint = '仅适用个股/ETF';
-      } else if (!cfg.enabled) {
+      } else if (!live.enabled) {
         statusHint = '全局已关';
       } else if (!symInput.enabled) {
         statusHint = '单股已关';
@@ -1035,7 +1086,7 @@ export class FusionStrategyEngine {
         pos.name = symInput.name;
 
         const isNewClosedMinute =
-          (isOpen || input.entryDataReady !== false) &&
+          (isOpen || (input.entryDataReady !== false && (!isEtf || symInput.entryAfterSwitchReady !== false))) &&
           closedBar !== null &&
           (pos.lastEvalDate !== tradeDate || pos.lastEvalMinuteIndex !== closedBar.minuteIndex);
 
@@ -1077,6 +1128,7 @@ export class FusionStrategyEngine {
                   livePrice
                 );
                 pos.status = 'OPEN';
+                if (isEtf) pos.entryConfig = { ...cfg };
                 pos.side = 'FWD';
                 pos.availShares = isEtf ? pos.availShares : 1;
                 pos.frozenShares = isEtf ? pos.frozenShares + 1 : 0;
@@ -1107,6 +1159,7 @@ export class FusionStrategyEngine {
 
                 const meta: FusionAlertMeta = {
                   action: 'BUY',
+                  ...(isEtf ? { etfStrategy: cfg.etfStrategy } : {}),
                   preset: cfg.preset,
                   strategyId,
                   tradeSide: 'FWD',
@@ -1184,6 +1237,7 @@ export class FusionStrategyEngine {
                   livePrice
                 );
                 pos.status = 'OPEN';
+                if (isEtf) pos.entryConfig = { ...cfg };
                 pos.side = 'REV';
                 pos.availShares = Math.max(0, pos.availShares - 1);
                 pos.frozenShares = 0;
@@ -1214,6 +1268,7 @@ export class FusionStrategyEngine {
 
                 const meta: FusionAlertMeta = {
                   action: 'SELL',
+                  ...(isEtf ? { etfStrategy: cfg.etfStrategy } : {}),
                   preset: cfg.preset,
                   strategyId: 'etf_dual_t_mutex',
                   tradeSide: 'REV',
@@ -1258,7 +1313,7 @@ export class FusionStrategyEngine {
           }
         } else if (pos.side === 'FWD') {
           // === 正 T 持仓出场 ===
-          if (pos.entryDate === tradeDate) {
+          if (!enhanced && pos.entryDate === tradeDate) {
             pos.entryDayMaxPrice = Math.max(pos.entryDayMaxPrice ?? livePrice, livePrice);
           }
 
@@ -1277,21 +1332,20 @@ export class FusionStrategyEngine {
             const tClosed = closedBar.minuteIndex;
             const inEntryBar = pos.entryDate === tradeDate && tClosed <= (pos.entryMinuteIndex ?? -1);
             if (!inEntryBar) {
-              if (closedVwap !== null) {
+              if (!enhanced && closedVwap !== null) {
                 if (closedBar.price >= closedVwap) {
                   pos.seenAboveVwap = true;
                 }
                 pos.belowVwapCount =
                   closedBar.price < closedVwap * (1 - cfg.vwapBuf) ? pos.belowVwapCount + 1 : 0;
               }
-              this.advanceSurgeState(pos, closedBar.price, closedVwap, tClosed, curRoll5, cfg);
-              pos.lastEvalDate = tradeDate;
-              pos.lastEvalMinuteIndex = tClosed;
-              pos.updatedAt = input.timestampMs;
-              posChanged = true;
+              if (!enhanced) this.advanceSurgeState(pos, closedBar.price, closedVwap, tClosed, curRoll5, cfg);
 
               if (exitReason === null) {
-                exitReason = this.pickExitReason({
+                exitReason = enhanced ? enhancedExit(
+                  pos, tradeDate, closedBar, new Map(symInput.todayBars.map((b) => [b.minuteIndex, b])),
+                  closedVwap ?? NaN, curRoll5, input.marketContext.mktCumSlope5d
+                ) : this.pickExitReason({
                   pos,
                   tradeDate,
                   t: tClosed,
@@ -1305,6 +1359,10 @@ export class FusionStrategyEngine {
                   exitMinuteIdx = liveMinute;
                 }
               }
+              pos.lastEvalDate = tradeDate;
+              pos.lastEvalMinuteIndex = tClosed;
+              pos.updatedAt = input.timestampMs;
+              posChanged = true;
             }
           }
 
@@ -1323,6 +1381,7 @@ export class FusionStrategyEngine {
                 this.triggeredRuleKeys.add(blockedKey);
                 const meta: FusionAlertMeta = {
                   action: 'SELL',
+                  ...(isEtf ? { etfStrategy: cfg.etfStrategy } : {}),
                   preset: cfg.preset,
                   strategyId,
                   tradeSide: 'FWD',
@@ -1375,6 +1434,7 @@ export class FusionStrategyEngine {
                 const nextFrozen = isEtf ? pos.frozenShares : 0;
                 const meta: FusionAlertMeta = {
                   action: 'SELL',
+                  ...(isEtf ? { etfStrategy: cfg.etfStrategy } : {}),
                   preset: cfg.preset,
                   strategyId,
                   tradeSide: 'FWD',
@@ -1425,7 +1485,7 @@ export class FusionStrategyEngine {
           }
         } else if (pos.side === 'REV' && isEtf) {
           // === ETF 反 T 空底仓买回 ===
-          if (pos.entryDate === tradeDate) {
+          if (!enhanced && pos.entryDate === tradeDate) {
             pos.entryDayMinPrice = Math.min(pos.entryDayMinPrice ?? livePrice, livePrice);
           }
 
@@ -1444,21 +1504,20 @@ export class FusionStrategyEngine {
             const tClosed = closedBar.minuteIndex;
             const inEntryBar = pos.entryDate === tradeDate && tClosed <= (pos.entryMinuteIndex ?? -1);
             if (!inEntryBar) {
-              if (closedVwap !== null) {
+              if (!enhanced && closedVwap !== null) {
                 if (closedBar.price <= closedVwap) {
                   pos.seenBelowVwap = true;
                 }
                 pos.aboveVwapCount =
                   closedBar.price > closedVwap * (1 + cfg.revVwapBuf) ? pos.aboveVwapCount + 1 : 0;
               }
-              this.advanceDipRetestState(pos, closedBar.price, closedVwap, tClosed, curRoll5, cfg);
-              pos.lastEvalDate = tradeDate;
-              pos.lastEvalMinuteIndex = tClosed;
-              pos.updatedAt = input.timestampMs;
-              posChanged = true;
+              if (!enhanced) this.advanceDipRetestState(pos, closedBar.price, closedVwap, tClosed, curRoll5, cfg);
 
               if (exitReason === null) {
-                exitReason = this.pickReverseExitReason({
+                exitReason = enhanced ? enhancedExit(
+                  pos, tradeDate, closedBar, new Map(symInput.todayBars.map((b) => [b.minuteIndex, b])),
+                  closedVwap ?? NaN, curRoll5, input.marketContext.mktCumSlope5d
+                ) : this.pickReverseExitReason({
                   pos,
                   tradeDate,
                   t: tClosed,
@@ -1472,6 +1531,10 @@ export class FusionStrategyEngine {
                   exitMinuteIdx = liveMinute;
                 }
               }
+              pos.lastEvalDate = tradeDate;
+              pos.lastEvalMinuteIndex = tClosed;
+              pos.updatedAt = input.timestampMs;
+              posChanged = true;
             }
           }
 
@@ -1490,6 +1553,7 @@ export class FusionStrategyEngine {
                 this.triggeredRuleKeys.add(blockedKey);
                 const meta: FusionAlertMeta = {
                   action: 'BUY',
+                  ...(isEtf ? { etfStrategy: cfg.etfStrategy } : {}),
                   preset: cfg.preset,
                   strategyId: 'etf_dual_t_mutex',
                   tradeSide: 'REV',
@@ -1543,6 +1607,7 @@ export class FusionStrategyEngine {
                 const nextFrozen = pos.frozenShares + 1;
                 const meta: FusionAlertMeta = {
                   action: 'BUY',
+                  ...(isEtf ? { etfStrategy: cfg.etfStrategy } : {}),
                   preset: cfg.preset,
                   strategyId: 'etf_dual_t_mutex',
                   tradeSide: 'REV',
@@ -1595,13 +1660,17 @@ export class FusionStrategyEngine {
       }
 
       if (posChanged && pos) {
-        changedPositions.push({ ...pos });
+        changedPositions.push(structuredClone(pos));
       }
 
       const lastSig = this.lastSignalBySymbol.get(sym) ?? null;
       const openNow = pos?.status === 'OPEN';
       symbolStates[sym] = {
-        enabled: cfg.enabled && symInput.enabled && strategyId !== null,
+        ...(isEtf ? {
+          etfStrategy: openNow ? cfg.etfStrategy : selected.etfStrategy,
+          nextEtfStrategy: selected.etfStrategy,
+        } : {}),
+        enabled: live.enabled && symInput.enabled && strategyId !== null,
         strategyId,
         inPosition: openNow,
         positionSide: openNow ? pos!.side : null,
@@ -1684,7 +1753,7 @@ export class FusionStrategyEngine {
     }
     const vwapOk =
       price > vwap &&
-      min3Prev <= vwap * (1 + cfg.vwapProx) &&
+      (cfg.etfStrategy === 'D' || min3Prev <= vwap * (1 + cfg.vwapProx)) &&
       price <= vwap * (1 + cfg.maxVwapDist);
     if (!vwapOk) return { matched: false, summary: '' };
 
@@ -1749,7 +1818,7 @@ export class FusionStrategyEngine {
     }
     const vwapBreakOk =
       price < vwap &&
-      max3Prev >= vwap * (1 - cfg.revVwapProx) &&
+      (cfg.etfStrategy === 'D' || max3Prev >= vwap * (1 - cfg.revVwapProx)) &&
       price >= vwap * (1 - cfg.revMaxVwapDist);
     if (!vwapBreakOk) return { matched: false, summary: '' };
 

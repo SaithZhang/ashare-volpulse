@@ -636,6 +636,7 @@ export function HudContent({
                   const price = resolveSymbolPrice(item);
                   const pct = resolveSymbolChangePct(item);
                   const turnover = resolveSymbolTurnover(item);
+                  const fState = market?.fusion?.symbolStates[item.symbol.toUpperCase()];
                   const statusBadge = resolveSymbolStatusBadge(item, {
                     stale: Boolean(status?.stale),
                   });
@@ -649,7 +650,10 @@ export function HudContent({
                     >
                       <div className="hud-quote-name">
                         <span className="quote-title">{item.name}</span>
-                        <span className="quote-code">{item.symbol.slice(0, 6)}</span>
+                        <span className="quote-code">
+                          {item.symbol.slice(0, 6)}{fState?.enabled && fState.etfStrategy && !fState.inPosition
+                            ? ' · ' + fState.etfStrategy : ''}
+                        </span>
                       </div>
                       <span className="hud-quote-price">{formatPrice(price, item.symbol)}</span>
                       <span className={`hud-quote-pct ${toneClass}`}>{formatSignedPct(pct, 2)}</span>
@@ -657,8 +661,9 @@ export function HudContent({
                         {turnover !== null ? formatTurnover(turnover) : '降级'}
                       </span>
                       {(() => {
-                        const fState = market?.fusion?.symbolStates[item.symbol.toUpperCase()];
                         if (!fState || !fState.enabled) return null;
+                        const strategy = fState.etfStrategy && fState.etfStrategy !== fState.nextEtfStrategy
+                          ? fState.etfStrategy + '→' + fState.nextEtfStrategy : fState.etfStrategy;
                         if (fState.inPosition) {
                           const isRev = fState.positionSide === 'REV';
                           const pnlText =
@@ -670,7 +675,7 @@ export function HudContent({
                               className="badge badge-compact fusion-badge-hold"
                               title={`${isRev ? 'ETF反T空底仓' : '正T持仓'} D${fState.holdTradingDays} · 入场 ${fState.entryPrice ?? '—'} · ${isRev ? '防卖飞' : '止损'} ${fState.stopLossPrice ?? '—'}`}
                             >
-                              {isRev ? '反T' : '正T'}{pnlText || '持仓'}
+                              {strategy} {isRev ? '反T' : '正T'}{pnlText || '持仓'}
                             </span>
                           );
                         }
@@ -691,7 +696,7 @@ export function HudContent({
                               className="badge badge-compact badge-muted"
                               title="今日已完成 T 平仓，份额按 A 股 T+1 冻结"
                             >
-                              T冻
+                              {strategy} T冻
                             </span>
                           );
                         }

@@ -28,6 +28,7 @@ import type {
   WatchlistItemRow,
 } from '../../shared/types';
 import type { HithinkProvider, MarketDataProvider, SleepLike } from '../providers';
+import { parseEtfSelection } from '../storage/watchlistService';
 import type { AppDatabase } from '../storage/database';
 import type { SecretStore } from '../storage/secretStore';
 import { DashboardStateBuilder } from './dashboardStateBuilder';
@@ -295,6 +296,7 @@ export class PollingScheduler {
       tradeDate,
       price,
       side,
+      etfStrategy: parseEtfSelection(watchlistItem).etfStrategy,
       nowMs: this.nowFn(),
     });
     this.configRevision += 1;
@@ -626,6 +628,7 @@ export class PollingScheduler {
       enabledCoreIndices: this.enabledCoreIndices,
       enabledOptionalIndices: this.enabledOptionalIndices,
       watchlistItems,
+      fusionWatchlistItems: this.fusionEnabled ? this.db.getWatchlist() : undefined,
     });
     this.lastTickConfigRevision = tickConfigRev;
     this.latestState = state;

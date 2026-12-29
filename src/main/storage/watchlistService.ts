@@ -1,6 +1,7 @@
 import type { SymbolAlertOverride } from '../../core';
 import {
   ALLOWED_SLOPE_WINDOWS,
+  isExchangeFundSymbol,
   MONITORED_INDEX_SYMBOLS,
   OPTIONAL_INDEX_SYMBOLS,
 } from '../../shared/constants';
@@ -159,6 +160,20 @@ export function parseWatchlistThresholdRules(
   }
 }
 
+export function parseEtfSelection(item?: Pick<WatchlistItemRow, 'customThresholdsJson'>):
+  Pick<WatchlistThresholdOverride, 'etfStrategy' | 'etfStrategySince'> {
+  if (!item?.customThresholdsJson) return {};
+  try {
+    const { etfStrategy, etfStrategySince } = JSON.parse(item.customThresholdsJson);
+    return {
+      ...(etfStrategy === 'A' || etfStrategy === 'D' ? { etfStrategy } : {}),
+      ...(Number.isSafeInteger(etfStrategySince) ? { etfStrategySince } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
 /**
  * 解析单只自选股是否启用 Fusion 做 T 实时监控（缺省为 true）。
  */
@@ -281,9 +296,23 @@ export class WatchlistService {
     }
 
     let nextThresholdsJson = target.customThresholdsJson;
-    if (input.customThresholds !== undefined) {
-      const sanitized = sanitizeWatchlistThresholds(input.customThresholds);
-      nextThresholdsJson = sanitized ? JSON.stringify(sanitized) : null;
+    if (input.customThresholds !== undefined || input.etfStrategy !== undefined) {
+      const selection = parseEtfSelection(target);
+      const fields = input.customThresholds !== undefined
+        ? sanitizeWatchlistThresholds(input.customThresholds) ?? {}
+        : JSON.parse(target.customThresholdsJson ?? '{}');
+      if (input.etfStrategy !== undefined) {
+        const choice = input.etfStrategy;
+        if (!isExchangeFundSymbol(symbol) || (choice !== null && choice !== 'A' && choice !== 'D')) {
+          throw new Error('仅场内 ETF 可切换 A、D 策略或跟随默认');
+        }
+        if (choice !== (selection.etfStrategy ?? null)) {
+          selection.etfStrategy = choice ?? undefined;
+          selection.etfStrategySince = Date.now();
+        }
+      }
+      const merged = { ...fields, ...selection };
+      nextThresholdsJson = Object.keys(merged).length ? JSON.stringify(merged) : null;
     }
 
     this.db.upsertWatchlistItem({

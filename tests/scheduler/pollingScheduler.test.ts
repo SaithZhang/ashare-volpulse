@@ -151,6 +151,7 @@ describe('PollingScheduler', () => {
     const tradeDate = '2026-11-24';
     const prevTradeDate = '2026-11-23';
     const now = shanghaiToTimestampMs(tradeDate, 10, 0, 15);
+    let switchAt: number | undefined;
     const tick = (nowMs = now) => builder.buildDashboardState({
       nowMs,
       mode: 'LIVE',
@@ -163,6 +164,10 @@ describe('PollingScheduler', () => {
       enabledCoreIndices: [],
       enabledOptionalIndices: [],
       watchlistItems: [{ symbol, name: '测试ETF', alertEnabled: false, sortOrder: 0, customThresholdsJson: null }],
+      fusionWatchlistItems: switchAt ? [{
+        symbol, name: '测试ETF', alertEnabled: false, sortOrder: 0,
+        customThresholdsJson: JSON.stringify({ etfStrategy: 'D', etfStrategySince: switchAt }),
+      }] : undefined,
       failoverStatus: {
         activeSnapshotProvider: 'tencent',
         configuredIntervalSec: 3, effectiveIntervalSec: 3, consecutiveFailures: 0,
@@ -207,12 +212,17 @@ describe('PollingScheduler', () => {
     expect(db.getFusionPositions()).toHaveLength(0);
 
     builder.updateAlertConfig({ enabled: true });
-    expect(tick().fusion?.symbolStates[symbol].inPosition).toBe(true);
+    // 在途切换不补报切换时刻及之前的已闭合分钟，早于收盘切换则可正常开仓。
+    switchAt = now - 15_000;
+    expect(tick().fusion?.symbolStates[symbol].inPosition).toBe(false);
+    switchAt -= 1;
+    expect(tick().fusion?.symbolStates[symbol]).toMatchObject({ inPosition: true, etfStrategy: 'D' });
+    switchAt = undefined;
     expect(tick().recentAlerts.filter((e) => e.eventType === 'FUSION_BUY')).toHaveLength(1);
     // 辅助指数缺失不屏蔽本标的有效报价触发的硬止损。
     store.latestSnapshots.delete('000852.SH');
     quote(symbol, now, 0.97);
-    expect(tick().recentAlerts[0].fusionMeta?.exitReason).toBe('STOP_LOSS');
+    expect(tick().recentAlerts[0].fusionMeta).toMatchObject({ exitReason: 'STOP_LOSS', etfStrategy: 'D' });
     expect(db.getFusionPositions()[0].status).toBe('CLOSED');
     db.close();
   });

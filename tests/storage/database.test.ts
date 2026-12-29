@@ -3,6 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
+import { FusionStrategyEngine, FUSION_SAME_FREQ_CONFIG } from '../../src/core/fusionStrategyEngine';
+import { MonitorSettingsStore } from '../../src/main/storage/monitorSettingsStore';
 import { AppDatabase } from '../../src/main/storage/database';
 import type { TradingDayRow } from '../../src/shared/types';
 
@@ -30,6 +32,45 @@ afterEach(() => {
 });
 
 describe('AppDatabase', () => {
+  it('升级旧库锁定旧仓参数，D 跟踪进度和选择在再次打开数据库后不丢失', () => {
+    const file = createTempDbPath();
+    const before = new AppDatabase(file);
+    new MonitorSettingsStore(before).update({ fusionStrategy: FUSION_SAME_FREQ_CONFIG });
+    const manual = {
+      symbol: '588000.SH', name: '测试', tradeDate: '2026-12-28',
+      minuteIndex: 12, price: 1, nowMs: 10,
+    };
+    const original = new FusionStrategyEngine().recordManualEntry(manual);
+    before.upsertFusionPosition(original);
+    before.close();
+    const raw = new DatabaseSync(file);
+    raw.exec('ALTER TABLE fusion_positions DROP COLUMN entry_config_json');
+    raw.exec('ALTER TABLE fusion_positions DROP COLUMN tracking_json');
+    raw.close();
+
+    const db = new AppDatabase(file);
+    const legacy = db.getFusionPositions()[0];
+    expect(legacy).toEqual({ ...original, entryConfig: FUSION_SAME_FREQ_CONFIG });
+    const settings = new MonitorSettingsStore(db);
+    const updated = settings.update({
+      fusionStrategy: { ...FUSION_SAME_FREQ_CONFIG, etfStrategy: 'D' },
+    }).fusionStrategy!;
+    expect(updated.etfStrategySince).toBeGreaterThan(0);
+    const row = new FusionStrategyEngine(updated).recordManualEntry({
+      ...manual, symbol: '159915.SZ', side: 'REV',
+    });
+    row.tracking = { peak: 0.95, peakAt: 31, probes: [
+      { wait: 60, reference: 0.95, other: 0.955, armed: true, start: 35, extreme: 0.953, count: 4, total: 3 },
+    ] };
+    db.upsertFusionPosition(row);
+    db.close();
+
+    const after = new AppDatabase(file);
+    expect(after.getFusionPositions()).toEqual(expect.arrayContaining([legacy, row]));
+    expect(new MonitorSettingsStore(after).load().fusionStrategy).toEqual(updated);
+    after.close();
+  });
+
   it('supports idempotent initialization without losing existing data', () => {
     const dbPath = createTempDbPath();
 

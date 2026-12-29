@@ -1089,3 +1089,153 @@ describe('FusionStrategyEngine ETF dual-T mutex (etf_dual_t_mutex)', () => {
     expect(forceRes.triggeredEvents[0].fusionMeta?.exitReason).toBe('REV_NEXT_DAY_FORCE_T1');
   });
 });
+
+describe('ETF 按标的切换 A / D', () => {
+  const symbol = '588000.SH';
+  const tradeDate = '2026-12-25';
+  const manual = { symbol, name: 'ETF', tradeDate, minuteIndex: 10, nowMs: BASE_TS, price: 1 };
+  const batch = {
+    mode: 'LIVE', phase: 'MORNING_SESSION', timestampMs: BASE_TS, tradeDate,
+    globalStale: false, entryDataReady: true, marketContext: OK_MARKET_CTX,
+  } as const;
+  function frame(bars: FusionBarPoint[], etfStrategy?: 'A' | 'D', price = bars.at(-1)!.price) {
+    const bar = bars.at(-1)!;
+    return {
+      symbol, name: 'ETF', etfStrategy, enabled: true, snapshotValid: true, price,
+      prevClose: 1, minuteIndex: bar.minuteIndex + 1, cumVolume: bar.cumVolume,
+      cumTurnover: bar.cumTurnover, todayBars: bars,
+    };
+  }
+  function uniform(t: number, price: number) {
+    return makeBars(Array(t + 1).fill(100), () => price);
+  }
+
+  it.each(['FWD', 'REV'] as const)('%s 同帧仅 D 免贴线，个股及显式 A 忽略 D 默认', (side) => {
+    const engine = new FusionStrategyEngine({ enabled: true, etfStrategy: 'D' });
+    const rev = side === 'REV';
+    const bars = (rev ? buildReverseSignalBars() : buildEntrySignalBars()).map((bar) =>
+      bar.minuteIndex >= 26 && bar.minuteIndex < 29 ? { ...bar, price: rev ? 0.996 : 1.004 } : bar
+    );
+    const input = {
+      ...batch, marketContext: rev ? WEAK_MARKET_CTX : OK_MARKET_CTX,
+      symbols: [frame(bars), { ...frame(bars, 'A'), symbol: '159915.SZ' },
+        { ...frame(bars), symbol: '600519.SH' }],
+    };
+    const result = engine.evaluate(input);
+    expect(result.triggeredEvents).toHaveLength(1);
+    expect(result.triggeredEvents[0]).toMatchObject({
+      symbol, fusionMeta: { etfStrategy: 'D', tradeSide: side, isEntry: true },
+    });
+    expect(engine.evaluate(input).triggeredEvents).toHaveLength(0);
+    const stopped = engine.evaluate({
+      ...input, entryDataReady: false,
+      symbols: [{ ...frame(bars, 'A', rev ? 1.03 : 0.97), entryAfterSwitchReady: false }],
+    });
+    expect(stopped.triggeredEvents[0].fusionMeta).toMatchObject({
+      etfStrategy: 'D', exitReason: rev ? 'REV_STOP_LOSS' : 'STOP_LOSS',
+    });
+    const restart = new FusionStrategyEngine({ enabled: true });
+    restart.hydrate(tradeDate, engine.getPositions(), []);
+    for (const choice of ['D', 'A', 'D'] as const) {
+      const check = restart.evaluate({ ...input, symbols: [frame(buildEntrySignalBars(30), choice)] });
+      expect(check.triggeredEvents).toHaveLength(0);
+      expect(check.symbolStates[symbol]).toMatchObject({
+        availShares: 0, frozenShares: 1, entriesToday: rev ? 0 : 1, revEntriesToday: rev ? 1 : 0,
+      });
+    }
+  });
+
+  it('A 标准版开仓后即使改预设、改价、重启和反复切换，连续五根 1.997 也不触发 0.1% 出场', () => {
+    const first = new FusionStrategyEngine({ enabled: true });
+    first.recordManualEntry({ ...manual, price: 2 });
+    first.updateConfig({ preset: 'same_freq', etfStrategy: 'D' });
+    const edited = first.recordManualEntry({ ...manual, minuteIndex: 24, price: 2.001 });
+    expect(edited).toMatchObject({ entryMinuteIndex: 10, entryConfig: { etfStrategy: 'A', vwapBuf: 0.002 } });
+    const engine = new FusionStrategyEngine(first.getConfig());
+    engine.hydrate(tradeDate, first.getPositions(), []);
+    const bars = makeBars(Array(30).fill(200), () => 1.997, () => 2);
+    for (let t = 25; t <= 29; t++) {
+      const choice = t % 2 ? 'D' : 'A';
+      const result = engine.evaluate({ ...batch, symbols: [frame(bars.slice(0, t + 1), choice)] });
+      expect(result.triggeredEvents).toEqual([]);
+      expect(result.symbolStates[symbol]).toMatchObject({
+        inPosition: true, etfStrategy: 'A', nextEtfStrategy: choice,
+      });
+    }
+  });
+
+  it('D 反 T 深跌反弹在隔夜重启和关闭反 T 开仓开关后仍按 D 接回', () => {
+    const first = new FusionStrategyEngine({ enabled: true });
+    first.recordManualEntry({ ...manual, side: 'REV', etfStrategy: 'D' });
+    first.evaluate({ ...batch, symbols: [frame(uniform(29, 0.96), 'A')] });
+    const engine = new FusionStrategyEngine({ enabled: true, etfReverseEnabled: false });
+    const next = '2026-12-28';
+    engine.hydrate(next, first.getPositions(), []);
+    const result = engine.evaluate({ ...batch, tradeDate: next, symbols: [frame(uniform(0, 0.965), 'A')] });
+    expect(result.triggeredEvents[0].fusionMeta).toMatchObject({
+      etfStrategy: 'D', tradeSide: 'REV', exitReason: 'REV_DEEP_REBOUND',
+    });
+    expect(getFusionSignalTitle(result.triggeredEvents[0].fusionMeta, 'FUSION_BUY')).toContain('D');
+  });
+
+  it('封板顺延中的反 T 切换、改价及重启不改原退出原因，开板只补发一次', () => {
+    const engine = new FusionStrategyEngine({ enabled: true });
+    engine.recordManualEntry({ ...manual, side: 'REV' });
+    const locked = { ...batch, symbols: [frame(uniform(29, 1), 'D', 1.2)] };
+    expect(engine.evaluate(locked).triggeredEvents[0].fusionMeta?.limitBlocked).toBe(true);
+    engine.recordManualEntry({ ...manual, price: 1.001, etfStrategy: 'D', side: 'REV' });
+    const again = new FusionStrategyEngine({ enabled: true, etfStrategy: 'D' });
+    again.hydrate(tradeDate, engine.getPositions(), []);
+    const unlocked = { ...batch, symbols: [frame(uniform(29, 1), 'D', 1)] };
+    expect(again.evaluate(unlocked).triggeredEvents[0].fusionMeta).toMatchObject({
+      limitBlocked: false, exitReason: 'REV_STOP_LOSS', etfStrategy: 'A',
+    });
+    expect(again.evaluate(unlocked).triggeredEvents).toHaveLength(0);
+  });
+
+  it('D 高点后计满 15 个交易分钟，跨午休回撤退出', () => {
+    const engine = new FusionStrategyEngine({ enabled: true });
+    engine.recordManualEntry({ ...manual, etfStrategy: 'D' });
+    const tick = (t: number, p: number) => engine.evaluate({
+      ...batch, phase: t < 120 ? 'MORNING_SESSION' : 'AFTERNOON_SESSION',
+      symbols: [frame(uniform(t, p), 'A')],
+    }).triggeredEvents;
+    expect(tick(110, 1.03)).toEqual([]);
+    for (let t = 111; t < 125; t++) expect(tick(t, 1.01)).toEqual([]);
+    expect(tick(125, 1.01)[0].fusionMeta?.exitReason).toBe('TRAILING_DRAWDOWN');
+  });
+
+  it('D 缩量新高后连续三根回落才退出，重复轮询不计数', () => {
+    const engine = new FusionStrategyEngine({ enabled: true });
+    engine.recordManualEntry({ ...manual, etfStrategy: 'D' });
+    const bars = makeBars([...Array(15).fill(100), ...Array(19).fill(75)],
+      (t) => t === 29 ? 1.01 : 1.008);
+    const tick = (t: number) => engine.evaluate({
+      ...batch, symbols: [frame(bars.slice(0, t + 1), 'A')],
+    }).triggeredEvents;
+    for (const t of [29, 30, 30, 31]) expect(tick(t)).toEqual([]);
+    expect(tick(32)[0].fusionMeta?.exitReason).toBe('SHRINK_BREAKOUT');
+    const gap = new FusionStrategyEngine({ enabled: true });
+    gap.recordManualEntry({ ...manual, etfStrategy: 'D' });
+    for (const t of [29, 30, 31, 33]) {
+      expect(gap.evaluate({
+        ...batch, symbols: [frame(bars.slice(0, t + 1), 'A')],
+      }).triggeredEvents).toEqual([]);
+    }
+  });
+
+  it('D 二冲观察 45 分钟，峰值和观察进度不被返回快照修改', () => {
+    const engine = new FusionStrategyEngine({ enabled: true });
+    engine.recordManualEntry({ ...manual, etfStrategy: 'D' });
+    const tick = (t: number, p: number) => engine.evaluate({
+      ...batch, symbols: [frame(uniform(t, p), 'A')],
+    }).triggeredEvents;
+    tick(11, 1.02);
+    tick(12, 1.01);
+    tick(13, 1.019);
+    const copy = engine.getPositions()[0];
+    copy.tracking!.probes = [];
+    for (let t = 14; t < 58; t++) expect(tick(t, 1.019)).toEqual([]);
+    expect(tick(58, 1.019)[0].fusionMeta?.exitReason).toBe('RETEST_45');
+  });
+});
