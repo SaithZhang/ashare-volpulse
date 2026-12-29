@@ -47,7 +47,7 @@ import {
 } from '../utils/format';
 import { EnergyDualChart } from './EnergyDualChart';
 import { ReplayTradeList } from './ReplayTradeList';
-import { StrategyComparePanel } from './StrategyComparePanel';
+import { StrategyComparePanel, StrategyViewSwitch } from './StrategyComparePanel';
 
 interface NumericParamDraftStrings {
   expandThresholdPct: string;
@@ -470,10 +470,7 @@ export function ReplayConsoleContent({
           </div>
 
           <div className="replay-toolbar-right">
-            <button type="button" className={'btn btn-sm' + (comparing ? ' btn-accent' : '')}
-              disabled={!market} aria-pressed={comparing} onClick={() => setComparing(!comparing)}>
-              {comparing ? '‹ 返回单策略' : '多策略对照'}
-            </button>
+            <StrategyViewSwitch comparing={comparing} onChange={setComparing} disabled={!market}/>
             <button
               type="button"
               className={`btn btn-sm ${replayMuted ? '' : 'btn-accent'}`}

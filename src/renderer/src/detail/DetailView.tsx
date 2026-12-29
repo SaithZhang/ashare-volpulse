@@ -1,6 +1,6 @@
 import { IntradayPanel } from './IntradayPanel';
 import { ObservationBar, useObservation } from './ObservationBar';
-import { StrategyComparePanel } from './StrategyComparePanel';
+import { StrategyComparePanel, StrategyViewSwitch } from './StrategyComparePanel';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ALL_INDEX_SYMBOLS,
@@ -67,6 +67,13 @@ export function DetailView() {
   const [alertsLoadedScopeKey, setAlertsLoadedScopeKey] = useState<string | null>(null);
   const [alertScope, setAlertScope] = useState<AlertHistoryScope>('today');
   const [activeTab, setActiveTab] = useState<DetailTab>('chart');
+  const bodyRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    // 切换详情页时不要沿用上一页的滚动位置，以免策略入口滚出视野。
+    if (activeTab === 'chart' || activeTab === 'strategy' || activeTab === 'replay') {
+      bodyRef.current?.scrollTo(0, 0);
+    }
+  }, [activeTab]);
   const [activeSettingsSubPage, setActiveSettingsSubPage] =
     useState<SettingsSubPage>(DEFAULT_SETTINGS_SUBPAGE);
   const [selectedSymbol, setSelectedSymbol] = useState<string>(MARKET_TOTAL_SYMBOL);
@@ -546,14 +553,12 @@ export function DetailView() {
           </div>
         </header>
 
-        <main className={`detail-body ${activeTab === 'settings' ? 'detail-body-settings' : ''}`}>
-          {showObservation && market && !market.status.replay && (
+        <main ref={bodyRef} className={`detail-body ${activeTab === 'settings' ? 'detail-body-settings' : ''}`}>
+          {showObservation && !market?.status.replay && (
             <div className="observation-bar">
-              <button type="button" className={'btn btn-sm' + (compare ? ' btn-accent' : '')}
-                aria-pressed={compare} onClick={() => setComparing(!compare)}>
-                {compare ? '‹ 返回单策略' : '多策略对照'}
-              </button>
-              {!compare && <ObservationBar market={market} symbol={activeTab === 'chart' ? selectedSymbol : undefined}
+              <StrategyViewSwitch comparing={comparing} onChange={setComparing} disabled={!market}/>
+              {!market && <span>等待行情数据…</span>}
+              {market && !compare && <ObservationBar market={market} symbol={activeTab === 'chart' ? selectedSymbol : undefined}
                 observation={observation} onSymbol={setSelectedSymbol} />}
             </div>
           )}

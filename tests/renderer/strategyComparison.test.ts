@@ -1,4 +1,7 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { StrategyViewSwitch } from '../../src/renderer/src/detail/StrategyComparePanel';
 import { comparisonRow, defaults, exitComparison, replaceChoice, validPair } from '../../src/renderer/src/detail/strategyComparison';
 import type { StrategyComparison, SymbolEnergySnapshot } from '../../src/shared/types';
 import { recordedSignal } from '../replay/recordedSignal';
@@ -16,6 +19,13 @@ const data: StrategyComparison = {
 };
 
 describe('多策略对照', () => {
+  it.each([false, true])('两种模式都保留入口，当前视图高亮 (comparing=%s)', comparing => {
+    const html = renderToStaticMarkup(createElement(StrategyViewSwitch, { comparing, onChange: () => {} }));
+    expect(html).toContain(`aria-pressed="${!comparing}">单策略</button>`);
+    expect(html).toMatch(new RegExp(`aria-pressed="${comparing}"[^>]*>多策略对照</button>`));
+    expect(html).not.toContain('disabled');
+  });
+
   it('盘中和复盘默认保留实际提醒列，个股依次对照 A 与 A+#4249，ETF 依次对照 D 与 A', () => {
     const stock = { ...item, symbol: '002463.SZ' };
     expect(comparisonRow(stock, defaults, data, []).lanes.map(l => l.name))

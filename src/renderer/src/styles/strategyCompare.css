@@ -1,3 +1,6 @@
+.strategy-view-switch .seg-btn { font-size: 12px; padding: 5px 10px; white-space: nowrap; }
+.strategy-view-switch .seg-btn:disabled { cursor: wait; opacity: .65; }
+.strategy-view-switch .seg-btn:focus-visible { outline: 2px solid var(--color-flat); outline-offset: -2px; }
 .cmp {
   --cmp-muted: #a1afbf;
   --cmp-blue: #68b6ff;

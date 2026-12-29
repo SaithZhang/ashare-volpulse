@@ -6,6 +6,20 @@ import { ComparisonChart } from './ComparisonChart';
 import { choiceName, comparisonRow, defaults, holding, replaceChoice, validPair, type Lane, type Selection } from './strategyComparison';
 import '../styles/strategyCompare.css';
 
+export function StrategyViewSwitch({ comparing, onChange, disabled }: {
+  comparing: boolean;
+  onChange: (comparing: boolean) => void;
+  disabled?: boolean;
+}) {
+  return <div className="segmented-group strategy-view-switch" role="group" aria-label="策略视图">
+    <button type="button" className={comparing ? 'seg-btn' : 'seg-btn active'}
+      aria-pressed={!comparing} onClick={() => onChange(false)}>单策略</button>
+    <button type="button" className={comparing ? 'seg-btn active' : 'seg-btn'}
+      aria-pressed={comparing} onClick={() => onChange(true)} disabled={disabled}
+      title={disabled ? '等待行情数据' : '静默对照 B/S，不改变实际提醒'}>多策略对照</button>
+  </div>;
+}
+
 const storageKey = 'volpulse.compare.choices.v1';
 function initialChoices(): Selection {
   try {
