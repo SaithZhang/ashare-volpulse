@@ -305,3 +305,9 @@ node scripts/spike-data-sources.mjs --skip-stress
 # 完整核验（含 3s×20 次 & 5s×12 次有界压测，约 2 分钟）
 node scripts/spike-data-sources.mjs
 ```
+
+---
+
+## 8. 自定义 HTTP 数据源扩展（可选）
+
+除上述内置公开源与同花顺辅助源外，应用支持按标准 HTTP JSON 协议接入用户自建行情源（默认关闭，未启用时零副作用）。完整 API 契约与接入示例请参见 [`docs/CUSTOM_PROVIDER.md`](CUSTOM_PROVIDER.md)。

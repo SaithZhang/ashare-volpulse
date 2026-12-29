@@ -20,6 +20,7 @@ import {
   APP_USER_MODEL_ID,
   APP_WINDOWS_EXE_NAME,
   DATABASE_FILENAME,
+  ENCRYPTED_CUSTOM_PROVIDER_TOKEN_FILENAME,
   ENCRYPTED_KEY_FILENAME,
 } from '../../src/shared/constants';
 
@@ -648,6 +649,8 @@ describe('buildUninstallCleanupPreview and executeUninstallCleanup', () => {
     fs.writeFileSync(`${dbPath}-shm`, 'real-shm');
     const keyPath = path.join(userDataDir, ENCRYPTED_KEY_FILENAME);
     fs.writeFileSync(keyPath, 'real-enc-key');
+    const customTokenPath = path.join(userDataDir, ENCRYPTED_CUSTOM_PROVIDER_TOKEN_FILENAME);
+    fs.writeFileSync(customTokenPath, 'real-custom-token');
     const globalCredPath = path.join(hithinkDir, 'credentials.env');
     fs.writeFileSync(globalCredPath, 'KEEP=1');
 
@@ -677,6 +680,7 @@ describe('buildUninstallCleanupPreview and executeUninstallCleanup', () => {
     expect(fs.existsSync(`${dbPath}-wal`)).toBe(false);
     expect(fs.existsSync(`${dbPath}-shm`)).toBe(false);
     expect(fs.existsSync(keyPath)).toBe(false);
+    expect(fs.existsSync(customTokenPath)).toBe(false);
     expect(fs.existsSync(globalCredPath)).toBe(true);
     expect(spawned).toHaveLength(1);
   });

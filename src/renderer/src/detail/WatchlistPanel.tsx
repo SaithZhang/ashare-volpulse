@@ -52,6 +52,8 @@ function parseOverride(json: string | null): WatchlistThresholdOverride {
 
 function formatSourceLabel(source: string): string {
   switch (source) {
+    case 'custom':
+      return '自定义源';
     case 'hithink':
       return '同花顺';
     case 'eastmoney':

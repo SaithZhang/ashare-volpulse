@@ -83,6 +83,7 @@
 | **新浪财经** (`sina`) | `sinaProvider.ts` | **快照第一备源** + 交易日历降级开市探测 | 高频稳定且与腾讯口径完全一致，支持无缝热切换；公开接口无 1 分钟成交额分时，不参与分时补齐 |
 | **东方财富** (`eastmoney`) | `eastmoneyProvider.ts` | **1 分钟分时第一备源** + 搜索第一备源 + `399006.SZ` 口径对齐 | `push2his` 支持近 5 日 1 分钟增量成交额；公开搜索支持沪深个股与场内 ETF/LOF；因 `push2` 高频快照会断连，**不接入**实时快照轮询 |
 | **同花顺 Fuyao** (`hithink`) | `hithinkProvider.ts` | **权威交易日历** + **权威标的搜索** + **快照紧急低频兜底** | 需配置 API Key；受 `code=4001` 动态限流约束，严禁高频轮询；无历史分钟线接口；快照不返回中文名且 `399006.SZ` 口径与腾讯/新浪存在差异 |
+| **自定义 HTTP 数据源** (`custom`) | `customHttpProvider.ts` | **按能力可插拔主源**（快照 / 分时 / 日历 / 搜索） | 默认关闭；对接用户自建 HTTP JSON 服务（协议见 [`docs/CUSTOM_PROVIDER.md`](CUSTOM_PROVIDER.md)），Bearer Token 走 `safeStorage` 加密；异常时自动退避并平滑回退内置源 |
 
 ### 4.2 优先级与降级链路
 
@@ -116,6 +117,8 @@
 ```text
 ashare-volpulse/
 ├── docs/
+│   ├── USER_GUIDE.md             # 面向终端用户的完整功能使用说明
+│   ├── CUSTOM_PROVIDER.md        # 自定义 HTTP 数据源（v1）开发者接入文档
 │   ├── ARCHITECTURE.md           # 本文档（技术栈、算法口径、数据源与开发指南）
 │   ├── PLAN.md                   # 权威实施计划、领域规范与数学公式
 │   ├── DATA_SOURCES.md           # 数据源实测调研、口径核验与限流预算
@@ -131,7 +134,7 @@ ashare-volpulse/
 │   ├── shared/                   # 共享类型、IPC 契约、常量、图表数据构建、序列守卫
 │   ├── core/                     # 纯 TypeScript 领域引擎（时钟、聚合、量能预测、告警）
 │   ├── main/                     # Electron 主进程
-│   │   ├── providers/            # 腾讯 / 新浪 / 东财 / 同花顺适配器
+│   │   ├── providers/            # 腾讯 / 新浪 / 东财 / 同花顺 / 自定义 HTTP 适配器
 │   │   ├── scheduler/            # 自适应分层轮询与容错调度器
 │   │   ├── replay/               # 全天回放引擎（--replay）与独立回放控制器（InteractiveReplayController）
 │   │   ├── storage/              # node:sqlite 持久层、配置/自选股服务、异步 safeStorage 密钥库
@@ -220,6 +223,8 @@ git push origin v0.1.7
 
 ## 7. 相关权威文档
 
+- 终端用户完整功能说明：[docs/USER_GUIDE.md](USER_GUIDE.md)
+- 自定义 HTTP 数据源接入指南（v1）：[docs/CUSTOM_PROVIDER.md](CUSTOM_PROVIDER.md)
 - 权威实施计划与数学定义：[docs/PLAN.md](PLAN.md)
 - 数据源实测调研与限流报告：[docs/DATA_SOURCES.md](DATA_SOURCES.md)
 - 分阶段与 Feature 规格索引：[docs/specs/README.md](specs/README.md)

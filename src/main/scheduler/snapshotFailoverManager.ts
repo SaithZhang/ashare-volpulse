@@ -34,8 +34,8 @@ export interface SnapshotFailoverStatus {
  * 不依赖数据库、告警引擎或完整调度器，可独立单测。
  */
 export class SnapshotFailoverManager {
-  private readonly primarySnapshot: MarketDataProvider;
-  private readonly secondarySnapshot: MarketDataProvider;
+  private primarySnapshot: MarketDataProvider;
+  private secondarySnapshot: MarketDataProvider;
   private readonly hithink: SnapshotFailoverManagerOptions['hithinkProvider'];
 
   private activeSnapshotProvider: ProviderId;
@@ -88,6 +88,24 @@ export class SnapshotFailoverManager {
           ? Math.max(this.configuredIntervalSec, this.effectiveIntervalSec)
           : this.configuredIntervalSec;
     }
+  }
+
+  /**
+   * 动态切换主备快照源（如设置页热开启/热关闭自定义 HTTP 数据源），立即重置退避与恢复探测状态。
+   */
+  updateProviders(
+    next: {
+      primarySnapshotProvider: MarketDataProvider;
+      secondarySnapshotProvider: MarketDataProvider;
+    },
+    nowMs: number
+  ): void {
+    this.primarySnapshot = next.primarySnapshotProvider;
+    this.secondarySnapshot = next.secondarySnapshotProvider;
+    this.activeSnapshotProvider = next.primarySnapshotProvider.id;
+    this.consecutiveFailures = 0;
+    this.effectiveIntervalSec = this.configuredIntervalSec;
+    this.lastPrimaryProbeAt = nowMs;
   }
 
   /**
@@ -216,17 +234,24 @@ export class SnapshotFailoverManager {
   recordFailure(err: unknown, nowMs: number): boolean {
     this.consecutiveFailures += 1;
     const isRateLimited = err instanceof ProviderRequestError && err.rateLimited;
+    const isCustomNonRetryable =
+      err instanceof ProviderRequestError &&
+      err.provider === 'custom' &&
+      !err.retryable;
 
-    // 指数退避翻倍（3s → 6s → 12s → 24s → 30s 上限）
-    this.effectiveIntervalSec = Math.min(
-      MAX_BACKOFF_INTERVAL_SEC,
-      Math.max(this.configuredIntervalSec, this.effectiveIntervalSec) * 2
-    );
+    // 自定义源不可重试错误（如 401/403/404）直接即刻切回健康备源，避免无故退避翻倍降频
+    if (!isCustomNonRetryable) {
+      this.effectiveIntervalSec = Math.min(
+        MAX_BACKOFF_INTERVAL_SEC,
+        Math.max(this.configuredIntervalSec, this.effectiveIntervalSec) * 2
+      );
+    }
 
     const isHithinkUnconfigured =
       this.activeSnapshotProvider === 'hithink' && !this.hithink.isConfigured();
     const shouldFailover =
       isHithinkUnconfigured ||
+      isCustomNonRetryable ||
       isRateLimited ||
       this.consecutiveFailures >= FAILOVER_FAILURE_THRESHOLD;
     if (!shouldFailover) {

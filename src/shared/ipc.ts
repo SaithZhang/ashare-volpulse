@@ -5,6 +5,10 @@ import type {
   AlertEventRow,
   BootstrapState,
   BossKeyStatus,
+  CustomHttpProviderConfig,
+  CustomProviderHealthDetail,
+  CustomProviderTestInput,
+  CustomProviderTokenStatus,
   DatabaseRetentionStats,
   DesktopShellState,
   FusionPositionRow,
@@ -38,6 +42,12 @@ export const IPC_CHANNELS = {
   SECRET_SAVE_KEY: 'secret:save-key',
   SECRET_CLEAR_KEY: 'secret:clear-key',
   SECRET_TEST_CONNECTION: 'secret:test-connection',
+  CUSTOM_PROVIDER_GET_CONFIG: 'custom-provider:get-config',
+  CUSTOM_PROVIDER_SAVE_CONFIG: 'custom-provider:save-config',
+  CUSTOM_PROVIDER_GET_TOKEN_STATUS: 'custom-provider:get-token-status',
+  CUSTOM_PROVIDER_SAVE_TOKEN: 'custom-provider:save-token',
+  CUSTOM_PROVIDER_CLEAR_TOKEN: 'custom-provider:clear-token',
+  CUSTOM_PROVIDER_TEST_CONNECTION: 'custom-provider:test-connection',
   DB_GET_RETENTION_STATS: 'db:get-retention-stats',
   MARKET_GET_STATE: 'market:get-state',
   MARKET_REFRESH_NOW: 'market:refresh-now',
@@ -114,6 +124,16 @@ export interface PreloadApi {
   saveSecretApiKey(apiKey: string): Promise<SecretStatus>;
   clearSecretApiKey(): Promise<SecretStatus>;
   testHithinkConnection(): Promise<ProviderHealthStatus>;
+  getCustomProviderConfig(): Promise<CustomHttpProviderConfig>;
+  saveCustomProviderConfig(
+    patch: Partial<CustomHttpProviderConfig>
+  ): Promise<CustomHttpProviderConfig>;
+  getCustomProviderTokenStatus(): Promise<CustomProviderTokenStatus>;
+  saveCustomProviderToken(token: string): Promise<CustomProviderTokenStatus>;
+  clearCustomProviderToken(): Promise<CustomProviderTokenStatus>;
+  testCustomProviderConnection(
+    input?: CustomProviderTestInput
+  ): Promise<CustomProviderHealthDetail>;
   getDatabaseRetentionStats(): Promise<DatabaseRetentionStats>;
   getMarketState(): Promise<MarketDashboardState | null>;
   refreshMarketNow(): Promise<MarketDashboardState | null>;

@@ -16,6 +16,7 @@ import {
   formatClockTime,
   formatPhaseLabel,
   formatPrice,
+  formatProviderLabel,
   formatSignedPct,
   formatSignedTurnover,
   formatTurnover,
@@ -688,8 +689,16 @@ export function DetailView() {
                         ? `${baselineCopy.comparisonLabel}（${market?.status.prevTradeDate ?? '—'}）`
                         : `基线日：${market?.status.prevTradeDate ?? '—'}`}{' '}
                     · 快照源：
-                    {market?.status.activeSnapshotProvider ?? '—'} · 分时源：
-                    {market?.status.activeIntradayProvider ?? '—'} · 更新：
+                    {formatProviderLabel(
+                      market?.status.activeSnapshotProvider,
+                      market?.status.customProviderDisplayName
+                    )}{' '}
+                    · 分时源：
+                    {formatProviderLabel(
+                      market?.status.activeIntradayProvider,
+                      market?.status.customProviderDisplayName
+                    )}{' '}
+                    · 更新：
                     {formatClockTime(market?.status.lastUpdatedAt)}
                   </span>
                   {market?.status.degradedReasons.length ? (

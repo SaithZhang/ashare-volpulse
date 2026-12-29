@@ -1,4 +1,4 @@
-import { getShanghaiParts, minuteIndexToLabel, type MarketPhase } from '../../core';
+import { getShanghaiParts, minuteIndexToLabel, type CybScopeGroup, type MarketPhase } from '../../core';
 import { getCybScopeGroup } from '../../shared/seriesGuards';
 import type { AuctionSnapshotRow, IntradayBarRow, QuoteSnapshot } from '../../shared/types';
 import {
@@ -17,6 +17,7 @@ export interface MinuteBarPersistenceSink {
 export interface MinuteBarAggregatorOptions {
   store: SchedulerMarketStore;
   persistence: MinuteBarPersistenceSink;
+  customCybScopeGroup?: CybScopeGroup;
   isStopped?: () => boolean;
   onDirtyTradeDate?: (tradeDate: string) => void;
 }
@@ -34,12 +35,18 @@ export class MinuteBarAggregator {
   private readonly isStopped: () => boolean;
   private readonly onDirtyTradeDate?: (tradeDate: string) => void;
   private readonly pendingBars = new Map<string, PendingMinuteBar>();
+  private customCybScopeGroup: CybScopeGroup;
 
   constructor(options: MinuteBarAggregatorOptions) {
     this.store = options.store;
     this.persistence = options.persistence;
+    this.customCybScopeGroup = options.customCybScopeGroup ?? 'custom';
     this.isStopped = options.isStopped ?? (() => false);
     this.onDirtyTradeDate = options.onDirtyTradeDate;
+  }
+
+  updateCustomCybScopeGroup(group: CybScopeGroup): void {
+    this.customCybScopeGroup = group;
   }
 
   clearPendingBars(): void {
@@ -95,8 +102,11 @@ export class MinuteBarAggregator {
 
       // 399006.SZ 禁止将与昨日基线不同口径的快照写入 intraday_bars（防止污染当日序列）
       if (symbol === '399006.SZ') {
-        const prevGroup = getCybScopeGroup(this.store.prevBars.get(symbol)?.[0]?.source);
-        const snapGroup = getCybScopeGroup(snap.source);
+        const prevGroup = getCybScopeGroup(
+          this.store.prevBars.get(symbol)?.[0]?.source,
+          this.customCybScopeGroup
+        );
+        const snapGroup = getCybScopeGroup(snap.source, this.customCybScopeGroup);
         if (prevGroup && snapGroup && prevGroup !== snapGroup) {
           continue;
         }

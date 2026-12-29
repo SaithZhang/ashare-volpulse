@@ -29,6 +29,7 @@ import {
   formatClockTime,
   formatPhaseLabel,
   formatPrice,
+  formatProviderLabel,
   formatSignedPct,
   formatSignedTurnover,
   formatSlopeTrend,
@@ -722,7 +723,11 @@ export function HudContent({
                 </>
               ) : (
                 <>
-                  源：{status?.activeSnapshotProvider ?? status?.activeIntradayProvider ?? '—'}
+                  源：
+                  {formatProviderLabel(
+                    status?.activeSnapshotProvider ?? status?.activeIntradayProvider,
+                    status?.customProviderDisplayName
+                  )}
                   {status?.lastLatencyMs !== null && status?.lastLatencyMs !== undefined
                     ? ` (${Math.round(status.lastLatencyMs)}ms)`
                     : ''}

@@ -39,6 +39,7 @@ export interface SettingsNavIndicator {
 export function resolveSettingsNavIndicators(input: {
   monitorDirty: boolean;
   thresholdsDirty: boolean;
+  customProviderDirty?: boolean;
   bossKeyConflict: boolean;
   hasUpdate: boolean;
 }): Record<SettingsSubPage, SettingsNavIndicator | null> {
@@ -52,9 +53,11 @@ export function resolveSettingsNavIndicators(input: {
     desktop: input.bossKeyConflict
       ? { tone: 'warn', label: '全局老板键存在冲突' }
       : null,
-    system: input.hasUpdate
-      ? { tone: 'accent', label: '发现可用新版本' }
-      : null,
+    system: input.customProviderDirty
+      ? { tone: 'warn', label: '自定义数据源有未保存草稿' }
+      : input.hasUpdate
+        ? { tone: 'accent', label: '发现可用新版本' }
+        : null,
   };
 }
 

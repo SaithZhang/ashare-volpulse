@@ -29,3 +29,4 @@
 | v0.3 量价四象限 | [量价四象限徽章](volume-price-quadrant.md) | 已确认 |
 | v0.3 阈值提醒 | [阈值提醒：两市成交额里程碑与个股价格/涨跌幅提醒](threshold-alerts.md) | 已确认 |
 | 设置页面子页面拆分 | [设置页面子页面拆分](settings-subpages.md) | 已确认 |
+| 自定义 HTTP 数据源 | [自定义 HTTP 数据源](custom-http-provider.md)（[接入文档](../CUSTOM_PROVIDER.md) · [实施计划](custom-http-provider-plan.md)） | 已实现 |

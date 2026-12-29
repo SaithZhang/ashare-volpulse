@@ -24,6 +24,7 @@ export function loadSymbolMultiDayBaseline(
   beforeTradeDate: string | null,
   options?: {
     requiredCybScopeGroup?: CybScopeGroup | null;
+    customCybScopeGroup?: CybScopeGroup;
     targetDays?: number;
   }
 ): MultiDayBaselineResult | null {
@@ -55,6 +56,7 @@ export function loadSymbolMultiDayBaseline(
     symbol,
     targetDays,
     requiredCybScopeGroup: options?.requiredCybScopeGroup,
+    customCybScopeGroup: options?.customCybScopeGroup,
   });
 }
 

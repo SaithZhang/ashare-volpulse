@@ -76,7 +76,7 @@ const samplePreviewWinDev: UninstallCleanupPreview = {
     },
     {
       category: 'database',
-      label: '本地 SQLite 数据库（含 -wal / -shm）与加密 API Key',
+      label: '本地 SQLite 数据库（含 -wal / -shm）与加密凭据（API Key / 自定义数据源令牌）',
       target: 'C:\\Users\\alice\\AppData\\Roaming\\ashare-volpulse\\ashare-volpulse.sqlite',
       exists: true,
     },

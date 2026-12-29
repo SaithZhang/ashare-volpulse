@@ -19,6 +19,7 @@ import {
 import type {
   AlertEventInput,
   CollectorMode,
+  CustomHttpProviderConfig,
   FusionPositionRow,
   FusionStrategyConfig,
   ManagedIndexThresholdMap,
@@ -27,7 +28,8 @@ import type {
   TickerSearchResult,
   WatchlistItemRow,
 } from '../../shared/types';
-import type { HithinkProvider, MarketDataProvider, SleepLike } from '../providers';
+import type { CustomHttpProvider, HithinkProvider, MarketDataProvider, SleepLike } from '../providers';
+import { DEFAULT_CUSTOM_HTTP_PROVIDER_CONFIG } from '../storage/customProviderSettingsStore';
 import type { AppDatabase } from '../storage/database';
 import type { SecretStore } from '../storage/secretStore';
 import { DashboardStateBuilder } from './dashboardStateBuilder';
@@ -54,6 +56,8 @@ export interface PollingSchedulerOptions {
   hithinkProvider: HithinkProvider;
   primaryIntradayProvider: MarketDataProvider;
   secondaryIntradayProvider: MarketDataProvider;
+  customHttpProvider?: CustomHttpProvider;
+  initialCustomProviderConfig?: CustomHttpProviderConfig;
   configuredIntervalSec?: number;
   baselineMode?: BaselineMode;
   energyConfig?: Partial<EnergyEngineConfig>;
@@ -84,9 +88,13 @@ export interface PollingSchedulerOptions {
  */
 export class PollingScheduler {
   private readonly db: AppDatabase;
-  private readonly primarySnapshot: MarketDataProvider;
+  private readonly builtinPrimarySnapshot: MarketDataProvider;
+  private readonly builtinSecondarySnapshot: MarketDataProvider;
+  private readonly builtinPrimaryIntraday: MarketDataProvider;
+  private readonly builtinSecondaryIntraday: MarketDataProvider;
+  private readonly customHttpProvider?: CustomHttpProvider;
+  private customProviderConfig: CustomHttpProviderConfig;
   private readonly hithink: HithinkProvider;
-  private readonly secondaryIntraday: MarketDataProvider;
   private readonly nowFn: () => number;
   private readonly onStateUpdate?: (state: MarketDashboardState) => void;
   private readonly onRecordedDataUpdated?: (tradeDates: readonly string[]) => void;
@@ -123,22 +131,28 @@ export class PollingScheduler {
 
   constructor(options: PollingSchedulerOptions) {
     this.db = options.database;
-    this.primarySnapshot = options.primarySnapshotProvider;
+    this.builtinPrimarySnapshot = options.primarySnapshotProvider;
+    this.builtinSecondarySnapshot = options.secondarySnapshotProvider;
+    this.builtinPrimaryIntraday = options.primaryIntradayProvider;
+    this.builtinSecondaryIntraday = options.secondaryIntradayProvider;
+    this.customHttpProvider = options.customHttpProvider;
+    this.customProviderConfig =
+      options.initialCustomProviderConfig ?? DEFAULT_CUSTOM_HTTP_PROVIDER_CONFIG;
     this.hithink = options.hithinkProvider;
-    this.secondaryIntraday = options.secondaryIntradayProvider;
     this.nowFn = options.nowFn ?? (() => Date.now());
     this.onStateUpdate = options.onStateUpdate;
     this.onRecordedDataUpdated = options.onRecordedDataUpdated;
     this.fusionEnabled = options.fusionStrategy?.enabled ?? DEFAULT_FUSION_STRATEGY_CONFIG.enabled;
 
+    const effective = this.resolveEffectiveProviders(this.customProviderConfig);
     const isStopped = (): boolean => this.stopped;
     const markDirtyDate = (tradeDate: string): void => {
       this.dirtyRecordedDates.add(tradeDate);
     };
 
     this.failover = new SnapshotFailoverManager({
-      primarySnapshotProvider: options.primarySnapshotProvider,
-      secondarySnapshotProvider: options.secondarySnapshotProvider,
+      primarySnapshotProvider: effective.primarySnapshot,
+      secondarySnapshotProvider: effective.secondarySnapshot,
       hithinkProvider: options.hithinkProvider,
       configuredIntervalSec: options.configuredIntervalSec,
     });
@@ -146,6 +160,7 @@ export class PollingScheduler {
     this.minuteAggregator = new MinuteBarAggregator({
       store: this.store,
       persistence: this.db,
+      customCybScopeGroup: this.customProviderConfig.cybScopeGroup,
       isStopped,
       onDirtyTradeDate: markDirtyDate,
     });
@@ -153,8 +168,9 @@ export class PollingScheduler {
     this.backfillService = new IntradayBackfillService({
       database: this.db,
       store: this.store,
-      primaryIntradayProvider: options.primaryIntradayProvider,
-      secondaryIntradayProvider: options.secondaryIntradayProvider,
+      primaryIntradayProvider: effective.primaryIntraday,
+      secondaryIntradayProvider: effective.secondaryIntraday,
+      customCybScopeGroup: this.customProviderConfig.cybScopeGroup,
       nowFn: this.nowFn,
       sleepFn: options.sleepFn,
       backfillDelayMs: options.backfillDelayMs,
@@ -166,8 +182,19 @@ export class PollingScheduler {
     this.calendarService = new TradingCalendarService({
       database: this.db,
       hithinkProvider: options.hithinkProvider,
-      primarySnapshotProvider: options.primarySnapshotProvider,
-      secondarySnapshotProvider: options.secondarySnapshotProvider,
+      customCalendarProvider: this.customHttpProvider
+        ? {
+            isCalendarEnabled: () =>
+              Boolean(
+                this.customProviderConfig.enabled &&
+                  this.customProviderConfig.baseUrl &&
+                  this.customProviderConfig.capabilities.calendar
+              ),
+            fetchTradingDays: () => this.customHttpProvider!.fetchTradingDays(),
+          }
+        : undefined,
+      primarySnapshotProvider: effective.primarySnapshot,
+      secondarySnapshotProvider: effective.secondarySnapshot,
       inferTradingDatesFromPublicIntraday: (ts) =>
         this.backfillService.inferTradingDatesFromPublicIntraday(ts),
       isStopped,
@@ -181,6 +208,10 @@ export class PollingScheduler {
       getMultiDayBaseline: (sym, tradeDate, cybGroup) =>
         this.backfillService.getMultiDayBaseline(sym, tradeDate, cybGroup),
       baselineMode: options.baselineMode,
+      customCybScopeGroup: this.customProviderConfig.cybScopeGroup,
+      customProviderDisplayName: this.customProviderConfig.enabled
+        ? this.customProviderConfig.displayName
+        : null,
       energyConfig: options.energyConfig,
       alertConfig: options.alertConfig,
       marketThresholds: options.marketThresholds,
@@ -321,10 +352,86 @@ export class PollingScheduler {
     this.configRevision += 1;
   }
 
-  /** 按优先级执行标的搜索（同花顺权威优先 → 东财快速联想 → 腾讯兜底） */
+  private resolveEffectiveProviders(config: CustomHttpProviderConfig): {
+    primarySnapshot: MarketDataProvider;
+    secondarySnapshot: MarketDataProvider;
+    primaryIntraday: MarketDataProvider;
+    secondaryIntraday: MarketDataProvider;
+  } {
+    const customActive = Boolean(this.customHttpProvider && config.enabled && config.baseUrl);
+    return {
+      primarySnapshot:
+        customActive && config.capabilities.snapshots
+          ? this.customHttpProvider!
+          : this.builtinPrimarySnapshot,
+      secondarySnapshot:
+        customActive && config.capabilities.snapshots
+          ? this.builtinPrimarySnapshot
+          : this.builtinSecondarySnapshot,
+      primaryIntraday:
+        customActive && config.capabilities.intraday
+          ? this.customHttpProvider!
+          : this.builtinPrimaryIntraday,
+      secondaryIntraday:
+        customActive && config.capabilities.intraday
+          ? this.builtinPrimaryIntraday
+          : this.builtinSecondaryIntraday,
+    };
+  }
+
+  /** 热更新自定义 HTTP 数据源配置（无需重启应用），按需失效当日日历缓存并立即刷新 */
+  async applyCustomProviderConfig(
+    next: CustomHttpProviderConfig,
+    options?: { reloadCalendar?: boolean }
+  ): Promise<MarketDashboardState> {
+    this.customProviderConfig = next;
+    const effective = this.resolveEffectiveProviders(next);
+    this.failover.updateProviders(
+      {
+        primarySnapshotProvider: effective.primarySnapshot,
+        secondarySnapshotProvider: effective.secondarySnapshot,
+      },
+      this.nowFn()
+    );
+    this.minuteAggregator.updateCustomCybScopeGroup(next.cybScopeGroup);
+    this.backfillService.updateProviders({
+      primaryIntradayProvider: effective.primaryIntraday,
+      secondaryIntradayProvider: effective.secondaryIntraday,
+      customCybScopeGroup: next.cybScopeGroup,
+    });
+    this.calendarService.updateSnapshotProviders(
+      effective.primarySnapshot,
+      effective.secondarySnapshot
+    );
+    this.stateBuilder.updateCustomProviderMeta(
+      next.cybScopeGroup,
+      next.enabled ? next.displayName : null
+    );
+    if (options?.reloadCalendar) {
+      this.calendarService.invalidateTodayCacheAndReload();
+    }
+    this.configRevision += 1;
+    return this.refreshNow();
+  }
+
+  /** 按优先级执行标的搜索（自定义源搜索 → 同花顺权威优先 → 东财快速联想 → 腾讯兜底） */
   async searchTickers(keyword: string, limit = 10): Promise<TickerSearchResult[]> {
     const trimmed = keyword.trim();
     if (!trimmed) return [];
+
+    if (
+      this.customHttpProvider &&
+      this.customProviderConfig.enabled &&
+      this.customProviderConfig.baseUrl &&
+      this.customProviderConfig.capabilities.search
+    ) {
+      try {
+        const customRes = await this.customHttpProvider.searchTickers(trimmed, limit);
+        if (customRes.length > 0) return customRes;
+      } catch {
+        // 自定义搜索源异常，平滑降级至内置搜索链路
+      }
+    }
 
     if (this.hithink.isConfigured()) {
       try {
@@ -336,14 +443,14 @@ export class PollingScheduler {
     }
 
     try {
-      const emRes = await this.secondaryIntraday.searchTickers(trimmed, limit);
+      const emRes = await this.builtinSecondaryIntraday.searchTickers(trimmed, limit);
       if (emRes.length > 0) return emRes;
     } catch {
       // 继续降级至腾讯
     }
 
     try {
-      return await this.primarySnapshot.searchTickers(trimmed, limit);
+      return await this.builtinPrimarySnapshot.searchTickers(trimmed, limit);
     } catch {
       return [];
     }

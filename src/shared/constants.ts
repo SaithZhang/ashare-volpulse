@@ -297,6 +297,16 @@ export const HITHINK_API_KEY_ENV = 'HITHINK_FINANCE_API_KEY';
 /** 软件内加密凭据文件名（存放在 Electron userData 目录） */
 export const ENCRYPTED_KEY_FILENAME = 'hithink-key.enc';
 
+/** 自定义 HTTP 数据源配置键、加密令牌文件与协议常量 */
+export const SETTING_CUSTOM_HTTP_PROVIDER = 'custom_http_provider_config';
+export const ENCRYPTED_CUSTOM_PROVIDER_TOKEN_FILENAME = 'custom-provider-token.enc';
+export const DEFAULT_CUSTOM_PROVIDER_DISPLAY_NAME = '自定义源';
+export const MAX_CUSTOM_PROVIDER_DISPLAY_NAME_LENGTH = 24;
+export const DEFAULT_CUSTOM_PROVIDER_TIMEOUT_MS = 5000;
+export const MIN_CUSTOM_PROVIDER_TIMEOUT_MS = 1000;
+export const MAX_CUSTOM_PROVIDER_TIMEOUT_MS = 30000;
+export const CUSTOM_PROVIDER_PROTOCOL_VERSION = '1';
+
 /** 本地 SQLite 数据库文件名（存放在 Electron userData 目录） */
 export const DATABASE_FILENAME = 'ashare-volpulse.sqlite';
 
@@ -328,6 +338,7 @@ export const SETTING_AUTO_CHECK_UPDATE = 'update.autoCheckOnStartup';
 export const GITHUB_RELEASE_REPO = 'LostMoonkin/ashare-volpulse';
 export const GITHUB_LATEST_RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_RELEASE_REPO}/releases/latest`;
 export const GITHUB_RELEASES_PAGE_URL = `https://github.com/${GITHUB_RELEASE_REPO}/releases`;
+export const CUSTOM_PROVIDER_DOC_URL = `https://github.com/${GITHUB_RELEASE_REPO}/blob/main/docs/CUSTOM_PROVIDER.md`;
 export const UPDATE_CACHE_DIRNAME = 'updates';
 export const UPDATE_LAST_ERROR_FILENAME = 'last-update-error.json';
 export const UPDATE_SHA256_SUMS_FILENAME = 'SHA256SUMS.txt';
