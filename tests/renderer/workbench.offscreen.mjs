@@ -29,7 +29,10 @@ try {
       quote: { tradeDate, timestampMs:createdAt, price:1.26, prevClose:1.21, volumeShares:1000 }, prevSeries:[] }));
     const state = { status: { tradeDate, mode:'LIVE', lastUpdatedAt:createdAt }, marketTotal:{}, indices:[], watchlist,
       intradayBook: {signals:[entry,exit], trades:[{entry}],gaps:[]},
-      liveStrategyJournal:{tradeDate, readOnly:false, positions, signals:[{...entry,...positions[0],id:90}], summaries:[],warnings:[]} };
+      liveStrategyJournal:{tradeDate, readOnly:false, positions, signals:[
+        ...Array.from({length:12}, (_,i) => ({ ...(i % 2 ? exit : entry), ...positions[0],
+          positionId:'prior-' + Math.floor(i / 2), id:100+i, minuteIndex:10+i, createdAt:createdAt-(50-i)*60000 })),
+        {...entry,...positions[0],id:90}], summaries:[],warnings:[]} };
     const mocks = { getShellState: shell, getMarketState: state, getMonitorConfig: { fusionStrategy: DEFAULT_FUSION_STRATEGY_CONFIG },
       getWatchlist: watchlist, getRecentAlerts: [] };
     const events = {}, writes = [];
@@ -66,6 +69,25 @@ try {
       await wait(() => el('[data-signal="71"][aria-pressed=true]'), '图到记录');
       el('[data-signal="72"]').click();
       await wait(() => all('svg [role=button]').at(-1).getAttribute('aria-pressed') === 'true', '同分钟记录到图');
+      const silentD = () => all('.desk-position .desk-item').find(b => b.textContent.includes('静默观察 · ETF D'));
+      const located = () => {
+        const row = el('[data-signal="90"][aria-pressed=true]');
+        const box = el('.desk-signals').getBoundingClientRect();
+        return row && row.getBoundingClientRect().top >= box.top - 1 && row.getBoundingClientRect().bottom <= box.bottom + 1 &&
+          el('svg [role=button][aria-pressed=true]')?.getAttribute('transform').startsWith('translate(166 ');
+      };
+      silentD().click();
+      await wait(located, '静默 D 首次定位失败');
+      el('.desk-signals').scrollTop = 0;
+      if (located()) throw Error('测试需要开仓记录滚出可视区域');
+      silentD().click();
+      await wait(located, '再次点击同一笔未恢复图、记录高亮及滚动');
+      el('svg [role=button]').dispatchEvent(new MouseEvent('click',{bubbles:true}));
+      await wait(() => el('[data-signal="100"][aria-pressed=true]'), '未转到其他图标');
+      silentD().click();
+      await wait(located, '点其他图标后未能点回同一笔');
+      all('.desk-lanes button').find(b => b.textContent.includes('主提醒')).click();
+      await wait(() => el('[data-signal="71"]'), '未切回主提醒');
       const search = el('[aria-label=筛选标的]');
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(search,'巨石');
       search.dispatchEvent(new Event('input',{bubbles:true}));

@@ -262,11 +262,8 @@ export function LiveJournalPanel({ market, sizes, positions, selection, onSelect
   }, [pending, writable]);
   const focusedRow = rows.find(r => r.lane === selected && r.key === current.record);
   useLayoutEffect(() => {
-    pick(focusedRow?.signalId);
     setNotice('');
-    if (focusedRow?.signalId != null) {
-      list.current?.querySelector('[data-signal="' + focusedRow.signalId + '"]')?.scrollIntoView({ block: 'nearest' });
-    } else if (list.current) list.current.scrollTop = 0;
+    locate(focusedRow?.signalId);
   }, [symbol, selected, date, focusedRow?.key, focusedRow?.signalId]);
   useEffect(() => {
     if (symbol && !current.lane && current.symbol !== symbol) (onSelect ?? setLocal)({ symbol, lane: '' });
@@ -275,12 +272,21 @@ export function LiveJournalPanel({ market, sizes, positions, selection, onSelect
   if (!date) return <p>等待交易日…</p>;
   function choose(code: string, lane = '', record?: string) {
     setConfirm('');
-    pick(undefined);
+    // 重选同一笔不会触发布局副作用，直接在当前列表重新定位。
+    if (focusedRow && record === focusedRow.key && lane === selected && code === symbol) {
+      locate(focusedRow.signalId);
+    } else {
+      pick(undefined);
+    }
     setNotice('');
     (onSelect ?? setLocal)({ symbol: code, lane, record });
   }
-  function locate(id: number) {
+  function locate(id: number | undefined) {
     pick(id);
+    if (id == null) {
+      if (list.current) list.current.scrollTop = 0;
+      return;
+    }
     list.current?.querySelector('[data-signal="' + id + '"]')?.scrollIntoView({ block: 'nearest' });
   }
   async function reset(row: OpenRow) {
