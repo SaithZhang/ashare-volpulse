@@ -59,17 +59,17 @@ export function performanceOptions(market: MarketDashboardState, history: Strate
   return { symbols, symbol, candidates, defaults, preferred, liveKeys };
 }
 
-export function StrategyPerformanceCenter({ market }: { market: MarketDashboardState }) {
+export function StrategyPerformanceCenter({ market, initialSymbol }: { market: MarketDashboardState; initialSymbol?: string }) {
   if (market.status.replay) return <p>回放期间不可查询前向模拟成绩。</p>;
   const date = market.status.tradeDate;
   if (!date) return <p>前向模拟交易日尚未就绪。</p>;
-  return <Picker key={date} market={market} date={date}/>;
+  return <Picker initialSymbol={initialSymbol} key={date} market={market} date={date}/>;
 }
 
 // 历史索引与成绩共用一个只读请求名额，切换或卸载不会启动排队任务。
 let pending = false;
-function Picker({ market, date }: { market: MarketDashboardState; date: string }) {
-  const [selected, select] = useState('');
+function Picker({ market, date, initialSymbol }: { initialSymbol?: string; market: MarketDashboardState; date: string }) {
+  const [selected, select] = useState(initialSymbol ?? '');
   const [history, setHistory] = useState<StrategyPerformanceIdentity[]>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');

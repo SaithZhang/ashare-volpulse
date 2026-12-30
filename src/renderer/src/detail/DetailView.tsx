@@ -63,7 +63,7 @@ const MANAGED_INDEX_SET = new Set<string>(ALL_INDEX_SYMBOLS);
 const PerformanceCenter = lazy(async () => ({
   default: (await import('./StrategyPerformanceCenter')).StrategyPerformanceCenter,
 }));
-const strategyPages = ['盯盘', '跨日成绩', '策略配置'] as const;
+const strategyPages = ['盯盘', '临时持仓', '跨日成绩', '策略配置', '独立试算'] as const;
 
 export function DetailView() {
   const [market, setMarket] = useState<MarketDashboardState | null>(null);
@@ -83,7 +83,9 @@ export function DetailView() {
     setPage('策略配置');
     setActiveTab('strategy');
   };
-  const watching = activeTab === 'strategy' && page === '盯盘';
+  const watching = activeTab === 'strategy' && (page === '盯盘' || page === '临时持仓');
+  const testing = activeTab === 'strategy' && page === '独立试算';
+  const [desk, setDesk] = useState<{ symbol: string; lane: string; record?: string }>({ symbol: '', lane: '' });
   const bodyRef = useRef<HTMLElement>(null);
   useEffect(() => {
     // 切换详情页时不要沿用上一页的滚动位置，以免策略入口滚出视野。
@@ -95,7 +97,7 @@ export function DetailView() {
     useState<SettingsSubPage>(DEFAULT_SETTINGS_SUBPAGE);
   const [selectedSymbol, setSelectedSymbol] = useState<string>(MARKET_TOTAL_SYMBOL);
   const [sizes, setSizes] = useState(readSizes);
-  const showObservation = activeTab === 'chart' || watching;
+  const showObservation = activeTab === 'chart' || testing;
   const [comparing, setComparing] = useState(() => new URLSearchParams(window.location.search).get('compare') === '1');
   const compare = comparing && !!market && !market.status.replay && showObservation;
   const observation = useObservation(market, showObservation && !compare && shell?.detailVisible === true);
@@ -173,6 +175,8 @@ export function DetailView() {
         setPage('盯盘');
         setActiveTab(next.activeDetailTab);
         setSelectedSymbol(next.activeDetailSymbol);
+        if (next.activeDetailTab === 'strategy' && !MANAGED_INDEX_SET.has(next.activeDetailSymbol) &&
+            next.activeDetailSymbol !== MARKET_TOTAL_SYMBOL) setDesk({ symbol: next.activeDetailSymbol, lane: '' });
       }
 
       if (next.cleanupPromptSeq > lastCleanupPromptSeqRef.current) {
@@ -579,9 +583,9 @@ export function DetailView() {
               {strategyPages.map(name => <button key={name} aria-pressed={page === name}
                 className={'seg-btn' + (page === name ? ' active' : '')} onClick={() => { setFocusEtf(''); setSuggested(undefined); setPage(name); }}>{name}</button>)}
             </nav>
-            {page !== '盯盘' && !market && <p>等待行情数据…</p>}
+            {page !== '独立试算' && !market && <p>等待行情数据…</p>}
             {market && shell?.detailVisible && page === '跨日成绩' &&
-              <Suspense fallback={<p>加载跨日成绩…</p>}><PerformanceCenter market={market}/></Suspense>}
+              <Suspense fallback={<p>加载跨日成绩…</p>}><PerformanceCenter market={market} initialSymbol={desk.symbol}/></Suspense>}
             {market && shell?.detailVisible && page === '策略配置' &&
               <StrategyCenter key={JSON.stringify([market.status.tradeDate, market.status.mode, !!market.status.replay])}
                 market={market} focusEtf={focusEtf} suggested={suggested}
@@ -591,7 +595,15 @@ export function DetailView() {
                   else { setActiveSettingsSubPage(target); setActiveTab('settings'); }
                 }}/>}
           </>}
-          {watching && <LiveJournalPanel key={shell?.detailFocusSeq} market={market} sizes={sizes} />}
+          {watching && market && shell?.detailVisible && (market.status.replay
+            ? <p>回放期间不展示前向持仓。请进入独立试算查看回放记录。</p>
+            : <LiveJournalPanel key={JSON.stringify([shell.detailFocusSeq, page, market.status.tradeDate, market.status.mode])}
+                market={market} sizes={sizes} positions={page === '临时持仓'}
+                selection={desk.symbol ? desk : { symbol: selectedSymbol, lane: '' }} onSelect={setDesk}
+                onConfig={openConfig} onHistory={() => setPage('跨日成绩')}
+                onManage={() => { loadWatchlist(); setActiveTab('watchlist'); }}
+                onToggle={() => setPage(page === '盯盘' ? '临时持仓' : '盯盘')}/> )}
+          {testing && <small>独立试算 · 实际提醒按原账本模拟，历史回算与多策略对照不写入前向记录、不发提醒。</small>}
           {showObservation && !market?.status.replay && (
             <div className="observation-bar">
               <StrategyViewSwitch comparing={comparing} onChange={setComparing} disabled={!market}/>
@@ -608,7 +620,7 @@ export function DetailView() {
           )}
           {compare && <StrategyComparePanel key={selectedSymbol} market={market} symbol={selectedSymbol}
             visible={shell?.detailVisible === true}/>}
-          {watching && !compare && <IntradayPanel sizes={sizes} setSizes={setSizes} market={observation.view} silent={silent} onJump={handleJumpToChart} />}
+          {testing && !compare && <IntradayPanel sizes={sizes} setSizes={setSizes} market={observation.view} silent={silent} onJump={handleJumpToChart} />}
           {activeTab === 'chart' && !compare && (
             <>
               <UpdateBanner

@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { claimReset, journalRows, LiveJournalPanel } from '../../src/renderer/src/detail/LiveJournalPanel';
+import { JournalManager } from '../../src/renderer/src/detail/JournalManager';
 import { defaultSizes } from '../../src/shared/intradayTrades';
 import type { MarketDashboardState } from '../../src/shared/types';
 import { recordedSignal } from '../replay/recordedSignal';
@@ -24,6 +25,9 @@ function fixture() {
   } as unknown as MarketDashboardState;
 }
 const render = (market: MarketDashboardState) => renderToStaticMarkup(createElement(LiveJournalPanel, { market, sizes: defaultSizes }));
+
+const managerView = (market: MarketDashboardState) => renderToStaticMarkup(createElement(JournalManager,
+  { journal: market.liveStrategyJournal!, rules: () => '策略库' }));
 
 describe('盘中实录首屏', () => {
   it('按原提示估值，末分钟优先于盘后残留快照，主提醒与同股跨日反 T 独立', () => {
@@ -145,11 +149,11 @@ describe('并行策略管理与前向成绩', () => {
       runId: 'r' + item.version, version: item.version, displayName: item.displayName }));
     return market;
   }
-  it('主仓不参与版本金额，同 ID 多版本不合并，默认折叠，版本多时切换下拉', () => {
+  it('盯盘不提供策略写开关，策略库单独显示各版本金额', () => {
     const html = render(snapshot());
-    expect(html).toContain('<details class="jm">');
+    expect(html).not.toContain('role="switch"');
     expect(html).toContain('aria-label="记录策略与版本"');
-    const manager = html.slice(html.indexOf('<details'));
+    const manager = managerView(snapshot());
     expect(manager.match(/role="switch"/g)).toHaveLength(5);
     for (const s of ['+35.00','-17.00','仅 588000','只平不开','总开关未知','非成交','2 / —','vBull','vBear'])
       expect(manager).toContain(s);
@@ -182,14 +186,14 @@ describe('并行策略管理与前向成绩', () => {
     const market = snapshot();
     for (const flag of [true, undefined]) {
       market.liveStrategyJournal!.readOnly = flag;
-      expect(render(market).match(/允许新开" disabled/g)).toHaveLength(5);
+      expect(managerView(market).match(/允许新开" disabled/g)).toHaveLength(5);
     }
     market.liveStrategyJournal!.readOnly = false;
     market.fusion = { enabled: false, symbolStates: {} } as NonNullable<MarketDashboardState['fusion']>;
     market.liveStrategyJournal!.monitorEnabled = true;
-    expect(render(market)).toContain('做 T 总开关已开');
+    expect(managerView(market)).toContain('做 T 总开关已开');
     market.liveStrategyJournal!.monitorEnabled = false;
-    expect(render(market)).toContain('已关，暂停开平仓');
+    expect(managerView(market)).toContain('已关，暂停开平仓');
   });
 });
 
@@ -236,7 +240,54 @@ describe('V3 闭合分钟和跨日成本', () => {
     expect(html).not.toContain('26.99');
     expect(html).not.toContain('+23.00');
     expect(html).not.toContain('0.00 元');
-    expect(html.split('-20.00')).toHaveLength(2);
-    expect(html).toContain('+77.00');
+    expect(html).not.toContain('-20.00');
+    expect(managerView(market).split('-20.00')).toHaveLength(2);
+    expect(managerView(market)).toContain('+77.00');
+  });
+});
+
+describe('A 工作台边界', () => {
+  it('手工跟踪只出现一次，无原始提示时没有 B/S 或可中止目标', () => {
+    const market = fixture();
+    delete market.liveStrategyJournal;
+    market.fusion = { symbolStates: {}, positions: [
+      { symbol, name, status: 'OPEN', side: 'FWD', entryDate: tradeDate, entryPrice: 25.38, entryMinuteIndex: 131 },
+    ] } as unknown as NonNullable<MarketDashboardState['fusion']>;
+    expect(journalRows(market)).toHaveLength(1);
+    market.intradayBook!.trades[0].edited = true;
+    expect(journalRows(market)).toHaveLength(1);
+    delete market.intradayBook;
+    expect(journalRows(market)[0].target).toBeUndefined();
+    const html = renderToStaticMarkup(createElement(LiveJournalPanel, { market, sizes: defaultSizes, positions: true }));
+    expect(html).toContain('手工或缺记录');
+    expect(html).toContain('登记价');
+    expect(html).not.toContain('data-signal');
+    expect(html).not.toContain('中止此笔');
+    expect(html).toContain('主提醒手工管理');
+  });
+
+  it('均价异常不拉伸分时，旧交易日不画点，缺价无收益百分比', () => {
+    const market = fixture();
+    const bar = market.watchlist[0].todaySeries[0];
+    bar.cumTurnover = bar.cumVolume * 1000;
+    expect(render(market)).not.toContain('均价');
+    bar.cumTurnover = bar.cumVolume * 25.4;
+    expect(render(market)).toContain('均价');
+    expect(render(market)).toContain('+0.59%');
+    market.intradayBook!.signals = [{ ...entry, tradeDate: '2026-12-29' }];
+    market.status.stale = true;
+    const html = render(market);
+    expect(html).not.toContain('data-signal');
+    expect(html).not.toContain('+0.59%');
+  });
+
+  it('同一静默请求若对应两个标的，拒绝歧义中止', () => {
+    const market = fixture();
+    const positions = market.liveStrategyJournal!.positions;
+    positions.push({ ...positions[0], symbol: '588000.SH' });
+    const rows = journalRows(market);
+    const target = rows[1].target!;
+    expect(rows[1].key).not.toBe(rows[2].key);
+    expect(claimReset(rows, target, JSON.stringify(target), new Set())).toBe(false);
   });
 });
