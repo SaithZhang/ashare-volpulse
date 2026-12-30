@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { DEFAULT_FUSION_STRATEGY_CONFIG, resolveFusionSymbolStrategy } from '../../../core/fusionStrategyEngine';
 import { getShanghaiParts } from '../../../core/tradingClock';
 import type { JournalCatalogItem } from '../../../shared/liveStrategyJournal';
-import type { ApplyMainStrategyRequest } from '../../../shared/mainStrategy';
+import { saveStrategyChange, strategyReadOnly, type Snapshot, type StrategyChange } from './strategyWrites';
+import { formatClockTime } from '../utils/format';
+export { strategyReadOnly } from './strategyWrites';
 import type { FusionStrategyConfig, MarketDashboardState, MonitorConfig, ObservationStrategy, WatchlistItemRow } from '../../../shared/types';
 import v3 from '../../../main/storage/journalV3.parameters.json';
 import { JournalManager } from './JournalManager';
@@ -17,22 +19,20 @@ type Props = {
   onLoaded: (config: MonitorConfig, rows: WatchlistItemRow[]) => void;
   navigate: (target: 'thresholds' | 'plugins' | 'watchlist') => void;
 };
-type Snapshot = { config: MonitorConfig; rows: WatchlistItemRow[] };
-type Preview = { request: ApplyMainStrategyRequest; description: string };
-
-export function strategyReadOnly(market: MarketDashboardState) {
-  return !!market.status.replay || market.status.tradeDate !== getShanghaiParts(Date.now()).dateStr ||
-    market.liveStrategyJournal?.readOnly === true;
-}
+type Preview = StrategyChange & { description: string };
+const tabs = ['标的配置', '全局默认', '策略库'] as const;
+const tracking = '主提醒和静默并行共用此开关。关闭会暂停新开与旧仓判断，重新开启后需等待有效行情。';
+const versions = '下一根闭合分钟起新仓使用新版本，旧仓沿用开仓版本与参数。静默开关不变。';
 
 export function symbolStrategy(row: WatchlistItemRow, cfg: FusionStrategyConfig) {
   const kind = resolveFusionSymbolStrategy(row.symbol);
   const etf = kind === 'etf_dual_t_mutex';
-  let raw: { etfStrategy?: unknown; fusionEnabled?: unknown } = {};
+  let raw: { etfStrategy?: unknown; etfStrategySince?: number; fusionEnabled?: unknown } = {};
   try { raw = JSON.parse(row.customThresholdsJson ?? '{}') ?? {}; } catch { /* 与自选服务一致，缺省继承 */ }
   const override = etf && (raw.etfStrategy === 'A' || raw.etfStrategy === 'D') ? raw.etfStrategy : null;
   const next = etf ? override ?? cfg.etfStrategy ?? 'A' : cfg.stockStrategy ?? 'stock';
-  return { kind, etf, override, next, enabled: raw.fusionEnabled !== false };
+  const since = etf ? Math.max(raw.etfStrategySince ?? 0, override ? 0 : cfg.etfStrategySince ?? 0) : cfg.stockStrategySince;
+  return { kind, etf, override, next, since, enabled: raw.fusionEnabled !== false };
 }
 
 export function inheritedSymbols(rows: WatchlistItemRow[], cfg: FusionStrategyConfig, scope: 'stock' | 'etf') {
@@ -69,13 +69,20 @@ export function journalRule(item: JournalCatalogItem, config: FusionStrategyConf
   return '此版本未提供参数摘要，请核对版本来源';
 }
 
-export function StrategyCenter({ market, suggested, onSuggestionConsumed, focusEtf, onLoaded, navigate }: Props) {
+export function StrategyCenter(props: Props) {
+  const { market, focusEtf } = props;
+  return <StrategyEditor key={JSON.stringify([focusEtf, market.status.tradeDate, market.status.mode, strategyReadOnly(market)])} {...props}/>;
+}
+
+function StrategyEditor({ market, suggested, onSuggestionConsumed, focusEtf, onLoaded, navigate }: Props) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [preview, setPreview] = useState<Preview>();
   const [message, notify] = useState('');
   const [busy, setBusy] = useState(false);
   const [stale, setStale] = useState(false);
-  const [filter, setFilter] = useState(focusEtf ?? '');
+  const [tab, setTab] = useState<typeof tabs[number]>(focusEtf ? '标的配置' : '全局默认');
+  const [selected, select] = useState(focusEtf ?? '');
+  const [filter, setFilter] = useState('');
   const generation = useRef(0);
   const sending = useRef(false);
   const readOnly = strategyReadOnly(market);
@@ -114,7 +121,7 @@ export function StrategyCenter({ market, suggested, onSuggestionConsumed, focusE
       setSnapshot({ config, rows });
       if (saved) onLoaded(config, rows);
       notify(saved);
-      if (initial) globalPreview(initial, { config, rows });
+      if (initial && !focusEtf) globalPreview(initial, { config, rows });
     } catch {
       if (seq === generation.current) notify(saved + ' 配置读取失败，请重试');
     }
@@ -127,12 +134,12 @@ export function StrategyCenter({ market, suggested, onSuggestionConsumed, focusE
   }, []);
 
   async function submit() {
-    if (!preview || sending.current || stale || strategyReadOnly(market)) return;
+    if (!preview || !snapshot || sending.current || stale || strategyReadOnly(market)) return;
     sending.current = true;
     const seq = generation.current;
     setBusy(true);
     try {
-      const result = await window.api.applyMainStrategy(preview.request);
+      const result = await saveStrategyChange(preview, snapshot, market, () => seq === generation.current);
       if (seq !== generation.current) return;
       if (result.ok) await load(undefined, result.message || '已保存');
       else { setStale(true); notify(result.message + ' · 请刷新并重新预览'); }
@@ -145,7 +152,8 @@ export function StrategyCenter({ market, suggested, onSuggestionConsumed, focusE
     }
   }
 
-  if (!cfg || !snapshot || !tradeDate) return <div role="status">{message || '读取策略配置…'}
+  if (!tradeDate) return <div role="status">交易日未确认，暂不可配置</div>;
+  if (!cfg || !snapshot) return <div role="status">{message || '读取策略配置…'}
     {message && <button className="btn btn-sm" onClick={() => load()}>重试</button>}</div>;
   const { config, rows } = snapshot;
   const paused = !config.alertsEnabled || !cfg.enabled;
@@ -159,47 +167,57 @@ export function StrategyCenter({ market, suggested, onSuggestionConsumed, focusE
       disabled={locked || current === choice} aria-pressed={current === choice} title={rule(choice, cfg)}
       onClick={() => globalPreview(choice, snapshot)}>{names[choice]}</button>);
 
+  const row = selected ? rows.find(r => r.symbol === selected) : rows[0];
+  const s = row && symbolStrategy(row, cfg);
+  const open = positions?.find(p => p.symbol === row?.symbol);
+  const entry = open?.entryConfig;
+  const old = entry && (s?.etf ? entry.etfStrategy ?? 'A' : entry.stockStrategy ?? 'stock');
+  const applicable = journal?.tradeDate === tradeDate && row && s?.kind ? journal.catalog?.filter(item =>
+    item.scope === (s.etf ? 'etf' : 'stock') && (!item.symbols || item.symbols.includes(row.symbol))) : undefined;
+  const toggle = (label: string, value: boolean, change: StrategyChange, hint: string) =>
+    <div className="sc-field"><div><strong>{label}</strong><small>{hint}</small></div>
+      <button className={'seg-btn' + (value ? ' active' : '')} role="switch" aria-label={label}
+        aria-checked={value} disabled={locked} onClick={() => setPreview({
+          ...change, description: label + (value ? ' · 开 → 关。' : ' · 关 → 开。') + hint,
+        })}>{value ? '已开启' : '已关闭'}</button></div>;
+  const presetLabel = (value: string) => value === 'same_freq' ? '缓冲 0.1% · 等待 45 分钟' : '缓冲 0.2% · 等待 60 分钟';
+
   return <section className="panel-card sc" aria-label="策略配置">
     <div className="sc-line">
-      <strong>主提醒 · {paused ? '暂停' : '监控已开'}</strong>
-      <span>告警 {config.alertsEnabled ? '开' : '关'} · 做 T {cfg.enabled ? '开' : '关'} · ETF 反 T {cfg.etfReverseEnabled ? '开' : '关'}</span>
+      {tabs.map(name => <button key={name} className={'seg-btn' + (tab === name ? ' active' : '')}
+        aria-pressed={name === tab} disabled={busy || !!preview} onClick={() => setTab(name)}>{name}</button>)}
+      <span>主提醒 {paused ? '暂停' : '已开'} · 告警 {config.alertsEnabled ? '开' : '关'} · 做 T {cfg.enabled ? '开' : '关'} · ETF 反 T {cfg.etfReverseEnabled ? '开' : '关'}</span>
       <button className="btn btn-sm" disabled={busy || !!preview} onClick={() => load()}>刷新配置</button>
-      <button className="btn btn-sm" disabled={locked} onClick={() => navigate('thresholds')}>参数设置 ›</button>
-      <button className="btn btn-sm" disabled={locked} onClick={() => navigate('watchlist')}>自选开关 ›</button>
-      <button className="btn btn-sm" disabled={locked} onClick={() => navigate('plugins')}>插件管理 ›</button>
     </div>
-    {readOnly && <div className="tone-warn">回放或历史日只读 · 以下为当前配置，非历史参数</div>}
+    {readOnly && <div className="tone-warn">回放、历史日或状态未确认，只读 · 以下为当前配置，非历史参数</div>}
     {message && <div role="status" className="sc-message">{message}</div>}
     {preview && !readOnly && <div className="journal-confirm sc-message" role="alert">
-      <strong>预览主提醒</strong> · {preview.description} 下笔使用新设置，旧仓仍锁定开仓版本和参数，不改并行。
-      <button className="btn btn-sm" disabled={busy} onClick={submit}>{busy ? '保存中…' : '确认主提醒变更'}</button>
+      <strong>{'request' in preview ? '预览主提醒' : '预览做 T 配置'}</strong>
+      <div>{preview.description} {'request' in preview && versions}</div>
+      <button className="btn btn-sm" disabled={busy} onClick={submit}>{busy ? '保存中…' : 'request' in preview ? '确认主提醒变更' : '确认配置变更'}</button>
       <button className="btn btn-sm" disabled={busy} onClick={() => setPreview(undefined)}>取消</button>
     </div>}
-    <div className="sc-line">
-      <strong>股票默认</strong>{versionButtons(stock, ['stock', 'stock-trail'])}
-      <strong>ETF 默认</strong>{versionButtons(etf, ['A', 'D'])}
-    </div>
-    <small>原生股票 · {rule(stock, cfg)}<br/>原生 ETF · {rule(etf, cfg)}</small>
-    <details><summary>主提醒依赖、回退与插件边界</summary>
-      需自选标的有效报价、闭合分钟量价与大盘数据。告警、做 T 总开关和单只做 T 均需开启，反 T 新开另需反 T 权限。
-      原生规则来源见下方同名版本详情。恢复时重新选择原默认版本，单只 ETF 选继承并确认。
-      JS 插件独立管理，不提供主提醒版本。静默版本开关不控制主提醒。
-    </details>
-    <div className="sc-line"><strong>单只生效值 · {shown.length}</strong>
-      <input className="text-input" aria-label="筛选自选" placeholder="代码或名称" value={filter} onChange={e => setFilter(e.target.value)}/>
-      {filter && <button className="btn btn-sm" onClick={() => setFilter('')}>全部</button>}
-      <span>关闭总开关或单只做 T 会暂停旧仓判断</span>
-    </div>
-    <div className="sc-list">
-      <div className="sc-row"><span>自选 / 做 T</span><span>主提醒来源</span><span>下次新开</span><span>旧仓锁定</span></div>
-      {!shown.length && <small>没有匹配的自选标的</small>}
-      {shown.map(row => {
-        const s = symbolStrategy(row, cfg);
-        const open = positions?.find(p => p.symbol === row.symbol);
-        const entry = open?.entryConfig;
-        const old = entry && (s.etf ? entry.etfStrategy ?? 'A' : entry.stockStrategy ?? 'stock');
-        return <div className="sc-row" key={row.symbol}>
-          <span>{row.name} {row.symbol} · {s.enabled ? '开' : '关'}</span>
+    {tab === '标的配置' && <>
+      <div className="sc-line">
+        <input className="text-input" aria-label="筛选自选" placeholder="代码或名称" value={filter} disabled={!!preview || busy}
+          onChange={e => setFilter(e.target.value)}/>
+        <select className="text-input" aria-label="配置标的" value={row?.symbol ?? ''} disabled={!!preview || busy}
+          onChange={e => { select(e.target.value); setFilter(''); }}>
+          {!row && <option value="">请选择自选标的</option>}
+          {row && !shown.includes(row) && <option value={row.symbol}>{row.name} {row.symbol}</option>}
+          {shown.map(r => <option key={r.symbol} value={r.symbol}>{r.name} {r.symbol}</option>)}
+        </select>
+        <span>{shown.length} 只匹配</span>
+        <button className="btn btn-sm" disabled={busy || !!preview} onClick={() => navigate('watchlist')}>自选管理 ›</button>
+      </div>
+      {!row || !s ? <small>{selected} 未在自选中，请选择自选标的</small> : !s.kind ? <small>该标的不适用做 T</small> : <>
+        {toggle(row.name + ' ' + row.symbol + ' · 单只做 T', s.enabled,
+          { symbol: row.symbol, fusionEnabled: !s.enabled }, '仅此标的。' + tracking)}
+        <div className="sc-field">
+          <div><strong>主提醒 · 下笔 {names[s.next]}{paused || !s.enabled ? '（暂停）' : ''}</strong>
+            <small>{s.override ? '单只指定' : '继承默认'} · {s.since ? '版本切换于 ' + getShanghaiParts(s.since).dateStr + ' ' + formatClockTime(s.since) : '未记录切换时间'}</small>
+            <small>{rule(s.next, cfg)}</small>
+          </div>
           {s.etf ? <select className="text-input" disabled={locked} aria-label={row.symbol + ' 主提醒来源'}
             value={s.override ?? ''} onChange={e => {
               const value = e.target.value;
@@ -210,16 +228,45 @@ export function StrategyCenter({ market, suggested, onSuggestionConsumed, focusE
                   ' → ' + (value ? '单只 ' + names[value] : '恢复继承 ' + names[etf]) + '，仅影响此标的。' });
             }}>
             <option value="">继承 · {etf}</option><option value="A">单只 A</option><option value="D">单只 D</option>
-          </select> : <span>{s.kind ? '继承股票默认' : '不适用'}</span>}
-          <span>{s.kind ? names[s.next] + (paused || !s.enabled ? ' · 暂停' : '') : '—'}</span>
-          <span title={old && entry ? rule(old, entry) : undefined}>{old ? names[old] : open || !positions ? '未知' : '—'}</span>
-        </div>;
-      })}
-    </div>
-    <strong>静默并行 · 只记模拟，不发主提醒 · 点击版本查看规则和来源</strong>
-    {journal && journal.tradeDate === tradeDate
-      ? <JournalManager key={tradeDate} disabled={locked} journal={readOnly ? { ...journal, readOnly: true } : journal}
-          rules={item => journalRule(item, cfg)}/>
-      : <small>等待同日并行版本目录，暂不可切换</small>}
+          </select> : <button className="btn btn-sm" disabled={busy || !!preview} onClick={() => setTab('全局默认')}>股票统一设置 ›</button>}
+        </div>
+        <div>主提醒旧仓 · {old && entry ? names[old] + ' · ' + rule(old, entry) : open || !positions ? '版本未知' : '无'}
+          {open && (paused || !s.enabled) && ' · 判断暂停'}</div>
+        <strong>适用静默版本 · 仅模拟记录，开关在策略库调整</strong>
+        {!applicable?.length ? <small>暂无适用版本或目录未同步</small> : applicable.map(item =>
+          <small key={item.strategyId + item.version}>{item.displayName} v{item.version} · {item.status === 'UNAVAILABLE' ? '不可用' :
+            item.enabled ? '允许新开' : '停止新开'} · 本标的未平 {journal?.positions.filter(p => p.symbol === row.symbol &&
+              p.strategy === item.strategyId && p.version === item.version && p.status === 'OPEN').length} 笔
+            {(!s.enabled || !cfg.enabled) && ' · 判断暂停'}</small>)}
+      </>}
+    </>}
+    {tab === '全局默认' && <>
+      {toggle('做 T 总开关', cfg.enabled, { patch: { enabled: !cfg.enabled } }, '全部适用自选。' + tracking)}
+      {toggle('ETF 反 T 卖开', cfg.etfReverseEnabled, { patch: { etfReverseEnabled: !cfg.etfReverseEnabled } },
+        '仅 ETF 主提醒与静默反 T。关闭会停止反 T 新开、撤销静默待开，已开仓继续跟踪，需总开关和单只开启。')}
+      <div className="sc-line"><strong>股票默认</strong>{versionButtons(stock, ['stock', 'stock-trail'])}
+        <strong>ETF 默认</strong>{versionButtons(etf, ['A', 'D'])}</div>
+      <small>主提醒 · {versions}<br/>股票 · {rule(stock, cfg)}<br/>ETF · {rule(etf, cfg)}</small>
+      <div className="sc-line"><strong>A 与股票预设</strong>
+        {(['high_avg_ref', 'same_freq'] as const).map(preset =>
+          <button className={'seg-btn' + (cfg.preset === preset ? ' active' : '')} key={preset}
+            disabled={locked || cfg.preset === preset} aria-pressed={cfg.preset === preset}
+            onClick={() => setPreview({ patch: { preset }, description: 'A 与股票预设 · ' + presetLabel(cfg.preset) +
+              ' → ' + presetLabel(preset) + '。适用于主提醒及沿用这些参数的静默新仓，D 固定参数不变，旧仓按开仓参数判断。' })}>{presetLabel(preset)}</button>)}
+      </div>
+      <small>主提醒需开启告警、做 T 和单只开关，且有有效报价、闭合分钟量价和大盘数据。信号仅跟踪，不下单。</small>
+      <div className="sc-line">
+        <button className="btn btn-sm" disabled={locked} onClick={() => navigate('thresholds')}>参数设置 ›</button>
+        <button className="btn btn-sm" disabled={locked} onClick={() => navigate('plugins')}>插件管理 ›</button>
+        <span>JS 插件独立管理，不提供主提醒版本。</span>
+      </div>
+    </>}
+    {tab === '策略库' && <>
+      <strong>静默并行 · 只记模拟，不发主提醒 · 点击版本查看规则和来源</strong>
+      {journal && journal.tradeDate === tradeDate
+        ? <JournalManager key={tradeDate} disabled={locked} journal={readOnly ? { ...journal, readOnly: true } : journal}
+            rules={item => journalRule(item, cfg)}/>
+        : <small>等待同日并行版本目录，暂不可切换</small>}
+    </>}
   </section>;
 }

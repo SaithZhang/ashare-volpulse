@@ -67,7 +67,7 @@ export function JournalManager(props: Props) {
   const [lastKey, setLastKey] = useState('');
   const busy = useRef(false);
   const saved = useRef(new Map<string, number>());
-  const locked = (item: JournalCatalogItem) => props.disabled || journal.readOnly !== false ||
+  const locked = (item: JournalCatalogItem) => !props.rules || props.disabled || journal.readOnly !== false ||
     journal.tradeDate !== getShanghaiParts(Date.now()).dateStr || item.status === 'UNAVAILABLE' ||
     saved.current.get(versionKey(item)) === item.revision;
   async function toggle(item: JournalCatalogItem) {
@@ -119,11 +119,11 @@ export function JournalManager(props: Props) {
           </button>
           {yuan(closedUnknown ? null : score.realized)}{yuan(openUnknown ? null : score.floating)}
           <span>{score.closedCount} / {item.openCount}</span><span>{score.resetCount} / {score.gaps ?? '—'}</span>
-          <button className="btn btn-sm" role="switch" aria-checked={item.enabled}
+          {!props.rules ? <span>{statusLabel[item.status]}</span> : <button className="btn btn-sm" role="switch" aria-checked={item.enabled}
             title={item.enabled ? '关闭本版新开，已有仓仍可平仓' : '允许本版在有效新报价后开仓'}
             aria-label={item.displayName + ' v' + item.version + ' 允许新开'} disabled={!!saving || locked(item)}
             onClick={() => setPreview(item)}>{saving === key ? '保存中…' : saved.current.get(key) === item.revision ?
-              '等待同步' : statusLabel[item.status]}</button>
+              '等待同步' : statusLabel[item.status]}</button>}
         </div>
         {expanded && props.rules && <div className="jm-records">
           <strong>{item.strategyId} · v{item.version} · {item.source}</strong>
@@ -135,7 +135,7 @@ export function JournalManager(props: Props) {
           {preview.revision !== item.revision || preview.enabled !== item.enabled || locked(item)
             ? '版本状态已变，请取消后重新预览'
             : <>
-              {item.displayName} v{item.version} · {item.enabled ? '停止新开' : '允许新开'} · 仅静默并行，不改主提醒。
+              {item.displayName} v{item.version} · {item.enabled ? '允许新开 → 停止新开' : '停止新开 → 允许新开'} · {item.symbols?.join('、') ?? (item.scope === 'stock' ? '适用股票' : '适用 ETF')} · 仅静默并行，不改主提醒。
               {item.openCount} 笔未平仍按原版判断，需总开关、单只做 T 和有效行情。
               <button className="btn btn-sm" disabled={!!saving} onClick={() => toggle(item)}>确认并行变更</button>
             </>}

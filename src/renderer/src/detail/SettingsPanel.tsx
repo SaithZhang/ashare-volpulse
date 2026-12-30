@@ -24,7 +24,7 @@ import {
   type CustomProviderFormDraft,
 } from './settings/CustomProviderSection';
 import { DesktopShellSection } from './settings/DesktopShellSection';
-import { FusionStrategySection, StockStrategySelector } from './settings/FusionStrategySection';
+import { FusionStrategySection } from './settings/FusionStrategySection';
 import { IndexDisplaySection } from './settings/IndexDisplaySection';
 import {
   MonitorParamsSection,
@@ -92,7 +92,7 @@ export interface SettingsPanelProps {
   onBossKeyInputChange: (val: string) => void;
   onSaveBossKey: () => Promise<void>;
   onKeepCurrentBossKey: () => Promise<void>;
-  onStrategy?: (choice: ObservationStrategy) => void;
+  onStrategy?: (choice?: ObservationStrategy) => void;
   onMonitorConfigUpdated: (next: MonitorConfig) => void;
   onModalOpenChange?: (open: boolean) => void;
   onOpenUpdateChangelog?: () => void;
@@ -522,22 +522,20 @@ export function SettingsPanel({
 
           {effectiveSubPage === 'thresholds' && (
             <>
-              <StockStrategySelector onStrategy={onStrategy} monitorConfig={effectiveConfig} savingMonitor={savingMonitor}
-                onApplyMonitorPatch={applyMonitorPatch} />
               {monitorError && <span role="alert" className="badge-warn">{monitorError}</span>}
               {monitorSavedTip && <span role="status" className="tone-flat">已保存设置</span>}
+              <FusionStrategySection
+                onStrategy={onStrategy}
+                monitorConfig={effectiveConfig}
+                savingMonitor={savingMonitor}
+                onApplyMonitorPatch={applyMonitorPatch}
+              />
               <ThresholdRulesSection
                 monitorConfig={effectiveConfig}
                 savingMonitor={savingMonitor}
                 onSaveThresholdRules={applyThresholdPatch}
                 draft={thresholdDraft}
                 onDraftChange={handleThresholdDraftChange}
-              />
-              <FusionStrategySection
-                onStrategy={onStrategy}
-                monitorConfig={effectiveConfig}
-                savingMonitor={savingMonitor}
-                onApplyMonitorPatch={applyMonitorPatch}
               />
             </>
           )}

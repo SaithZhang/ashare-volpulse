@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { saveOrdinaryThresholds, strategyReadOnly } from './strategyWrites';
 import { DEFAULT_ALERT_CONFIG } from '../../../core/alertEngine';
 import { resolveFusionSymbolStrategy } from '../../../core/fusionStrategyEngine';
 import { MONITORED_INDEX_SYMBOLS, OPTIONAL_INDEX_SYMBOLS } from '../../../shared/constants';
@@ -166,10 +167,15 @@ export function WatchlistPanel({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [draggingSymbol, setDraggingSymbol] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState<ThresholdDraft | null>(null);
+  const thresholdOrigin = useRef<WatchlistItemRow | null>(null);
+  const manualBusy = useRef(false);
   const [entryDraft, setEntryDraft] = useState<{
     symbol: string;
     side: FusionTradeSide;
     price: string;
+    clear: boolean;
+    original: string;
+    date: string;
   } | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
   const [savingModal, setSavingModal] = useState(false);
@@ -325,51 +331,47 @@ export function WatchlistPanel({
     }
   };
 
-  const handleToggleFusion = async (row: WatchlistItemRow, fusionEnabled: boolean) => {
-    setErrorMsg(null);
-    try {
-      const current = parseOverride(row.customThresholdsJson);
-      const next = await window.api.updateWatchlistItem({
-        symbol: row.symbol,
-        customThresholds: { ...current, fusionEnabled },
-      });
-      onWatchlistChanged(next);
-    } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    }
+  const manualLocked = !market || strategyReadOnly(market);
+  const positionKey = (state: MarketDashboardState, symbol: string) => {
+    const position = state.fusion?.positions.find(p => p.symbol === symbol && p.status === 'OPEN');
+    return JSON.stringify(position && [position.entryDate, position.entryMinuteIndex, position.side,
+      position.entryPrice, position.entryConfig]) ?? '';
   };
-
-  const handleClearFusionPos = async (symbol: string) => {
-    setErrorMsg(null);
-    try {
-      await window.api.clearFusionPosition(symbol);
-      void window.api.refreshMarketNow().catch(() => {});
-    } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const openEntryModal = (symbol: string, price: number | null, side: FusionTradeSide) => {
+  const openEntryModal = (symbol: string, price: number | null, side: FusionTradeSide, clear = false) => {
+    if (manualLocked || !market?.status.tradeDate) return;
+    const original = positionKey(market, symbol);
+    if (clear && !original) return;
     setModalError(null);
-    setEntryDraft({ symbol, side, price: price && price > 0 ? String(price) : '' });
+    setEntryDraft({ symbol, side, clear, original, date: market.status.tradeDate,
+      price: price && price > 0 ? String(price) : '' });
   };
 
   const saveEntry = async () => {
-    if (!entryDraft || savingModal) return;
+    if (!entryDraft || savingModal || manualBusy.current || manualLocked) return;
     const { symbol, side, price } = entryDraft;
     const parsed = parseOptionalPriceInput(price, '成交价');
-    if (!parsed.ok || parsed.value === undefined) {
+    if (!entryDraft.clear && (!parsed.ok || parsed.value === undefined)) {
       setModalError(parsed.error ?? '请输入成交价');
       return;
     }
     setSavingModal(true);
     setModalError(null);
     try {
-      await window.api.recordManualFusionEntry(symbol, parsed.value, side);
+      manualBusy.current = true;
+      const latest = await window.api.getMarketState();
+      if (!latest || strategyReadOnly(latest) || latest.status.tradeDate !== entryDraft.date ||
+          positionKey(latest, symbol) !== entryDraft.original) throw Error('持仓或交易状态已变，请重新核对');
+      if (entryDraft.clear) {
+        await window.api.clearFusionPosition(symbol);
+        void window.api.refreshMarketNow().catch(() => {});
+      } else if (parsed.value !== undefined) {
+        await window.api.recordManualFusionEntry(symbol, parsed.value, side);
+      }
       setEntryDraft(null);
     } catch (err: unknown) {
       setModalError(err instanceof Error ? err.message : String(err));
     } finally {
+      manualBusy.current = false;
       setSavingModal(false);
     }
   };
@@ -377,6 +379,7 @@ export function WatchlistPanel({
   const openThresholdModal = (row: WatchlistItemRow) => {
     const ov = parseOverride(row.customThresholdsJson);
     setModalError(null);
+    thresholdOrigin.current = row;
     setEditingDraft({
       symbol: row.symbol,
       name: row.name,
@@ -406,21 +409,12 @@ export function WatchlistPanel({
       return;
     }
 
-    const currentRow = watchlistRows.find((r) => r.symbol === editingDraft.symbol);
-    const existingOv = currentRow ? parseOverride(currentRow.customThresholdsJson) : {};
-    const mergedPayload =
-      typeof existingOv.fusionEnabled === 'boolean'
-        ? { ...(validated.payload ?? {}), fusionEnabled: existingOv.fusionEnabled }
-        : validated.payload;
-
     setSavingModal(true);
     setModalError(null);
     setErrorMsg(null);
     try {
-      const next = await window.api.updateWatchlistItem({
-        symbol: editingDraft.symbol,
-        customThresholds: mergedPayload,
-      });
+      if (!thresholdOrigin.current) return;
+      const next = await saveOrdinaryThresholds(thresholdOrigin.current, validated.payload);
       onWatchlistChanged(next);
       setEditingDraft(null);
     } catch (err: unknown) {
@@ -437,12 +431,8 @@ export function WatchlistPanel({
     setModalError(null);
     setErrorMsg(null);
     try {
-      const next = await window.api.updateWatchlistItem({
-        symbol: editingDraft.symbol,
-        customThresholds: parseOverride(
-          watchlistRows.find((r) => r.symbol === editingDraft.symbol)?.customThresholdsJson ?? null
-        ).fusionEnabled === false ? { fusionEnabled: false } : null,
-      });
+      if (!thresholdOrigin.current) return;
+      const next = await saveOrdinaryThresholds(thresholdOrigin.current, null);
       onWatchlistChanged(next);
       setEditingDraft(null);
     } catch (err: unknown) {
@@ -633,23 +623,10 @@ export function WatchlistPanel({
                     )}
                   </div>
                   <div className="wl-col-actions">
-                    {symStrategy !== null && (
-                      <label
-                        className="inline-check"
-                        title={
-                          isEtfSym
-                            ? '单只 ETF 正反 T 互斥实时监控开关'
-                            : '单只个股 Fusion 正 T 实时监控开关'
-                        }
-                      >
-                        <input
-                          type="checkbox"
-                          checked={fusionRowEnabled}
-                          onChange={(e) => void handleToggleFusion(row, e.target.checked)}
-                        />
-                        <span>做T</span>
-                      </label>
-                    )}
+                    {strategy && <button type="button" className="btn btn-sm"
+                      title="单只做 T 开关 · 前往策略配置" onClick={() => onStrategy(row.symbol)}>
+                      做 T {fusionRowEnabled ? '开' : '关'} ›
+                    </button>}
                     <label className="inline-check" title="单股急放/急缩与价格/涨跌幅提醒开关">
                       <input
                         type="checkbox"
@@ -663,7 +640,8 @@ export function WatchlistPanel({
                         type="button"
                         className="btn btn-sm"
                         title="清除该标的做 T 持仓跟踪（已平仓或未开仓）"
-                        onClick={() => void handleClearFusionPos(row.symbol)}
+                        disabled={manualLocked}
+                        onClick={() => openEntryModal(row.symbol, fState.entryPrice, fState.positionSide ?? 'FWD', true)}
                       >
                         清除记录
                       </button>
@@ -672,7 +650,7 @@ export function WatchlistPanel({
                       <button
                         type="button"
                         className="btn btn-sm"
-                        title="手动修正当前做 T 持仓开仓均价"
+                        disabled={manualLocked} title="手动修正当前做 T 持仓开仓均价"
                         onClick={() =>
                           openEntryModal(
                             row.symbol,
@@ -690,7 +668,7 @@ export function WatchlistPanel({
                           type="button"
                           className="btn btn-sm"
                           title="手动登记实际正 T 买入价"
-                          onClick={() => openEntryModal(row.symbol, price, 'FWD')}
+                          disabled={manualLocked} onClick={() => openEntryModal(row.symbol, price, 'FWD')}
                         >
                           {isEtfSym ? '记正买' : '记买入'}
                         </button>
@@ -699,7 +677,7 @@ export function WatchlistPanel({
                             type="button"
                             className="btn btn-sm"
                             title="手动登记实际 ETF 反 T 卖开价"
-                            onClick={() => openEntryModal(row.symbol, price, 'REV')}
+                            disabled={manualLocked} onClick={() => openEntryModal(row.symbol, price, 'REV')}
                           >
                             记反卖
                           </button>
@@ -760,8 +738,9 @@ export function WatchlistPanel({
           >
             <h3 id="entry-title" className="panel-title">
               {entryDraft.symbol} · {entryStrategy && entryStrategy + ' · '}
-              {entryDraft.side === 'REV' ? '登记反 T 卖出' : '登记正 T 买入'}
+              {entryDraft.clear ? '清除记录' : entryDraft.original ? '修改开仓成本' : entryDraft.side === 'REV' ? '登记反 T 卖出' : '登记正 T 买入'}
             </h3>
+            {entryDraft.clear ? <p>确认停止跟踪这笔主提醒持仓？不会下单，也不会清除静默记录。</p> :
             <label className="form-field">
               <span>实际成交价（仅用于跟踪提醒，不会下单）</span>
               <input
@@ -775,14 +754,14 @@ export function WatchlistPanel({
                   setEntryDraft({ ...entryDraft, price: e.target.value });
                 }}
               />
-            </label>
+            </label>}
             {modalError && <div role="alert" className="modal-error-banner">{modalError}</div>}
             <div className="modal-footer">
               <button type="button" className="btn" disabled={savingModal} onClick={() => setEntryDraft(null)}>
                 取消
               </button>
-              <button type="submit" className="btn btn-accent" disabled={savingModal}>
-                保存记录
+              <button type="submit" className="btn btn-accent" disabled={savingModal || manualLocked}>
+                {entryDraft.clear ? '确认清除' : entryDraft.original ? '确认改成本' : '确认登记'}
               </button>
             </div>
           </form>

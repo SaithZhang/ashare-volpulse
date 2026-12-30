@@ -4,7 +4,6 @@ import {
 } from '../../../../core/fusionStrategyEngine';
 import type {
   FusionStrategyConfig,
-  FusionStrategyPreset,
   FusionTradeSide,
   MonitorConfig, MonitorPatch, ObservationStrategy,
 } from '../../../../shared/types';
@@ -12,36 +11,8 @@ import type {
 export interface FusionStrategySectionProps {
   monitorConfig: MonitorConfig | null;
   savingMonitor: boolean;
-  onStrategy?: (choice: ObservationStrategy) => void;
+  onStrategy?: (choice?: ObservationStrategy) => void;
   onApplyMonitorPatch: (patch: MonitorPatch) => Promise<void>;
-}
-
-export function StockStrategySelector({
-  monitorConfig, savingMonitor, onStrategy,
-}: FusionStrategySectionProps) {
-  const cfg = monitorConfig?.fusionStrategy;
-  const selected = cfg?.stockStrategy ?? 'stock';
-  return <section className="panel-card">
-    <div className="setting-row">
-      <div>
-        <div className="setting-label">个股主提醒策略</div>
-        <div className="setting-desc">点击前往策略配置，确认后保存。下一根收完的分钟线起，新开仓用所选策略，已在跟踪的按原策略退出。
-          <br/>A+#4249 只增加高点回落止盈，买点和其余卖出规则不变。ETF 与静默对照独立。
-        </div>
-      </div>
-      <div className="segmented-group" role="group" aria-label="个股主提醒策略" style={{ flexShrink: 0 }}>
-        {(['stock', 'stock-trail'] as const).map(choice =>
-          <button key={choice} type="button" disabled={savingMonitor || !cfg}
-            aria-pressed={selected === choice} className={selected === choice ? 'seg-btn active' : 'seg-btn'}
-            onClick={() => {
-              if (cfg && selected !== choice) onStrategy?.(choice);
-            }}>{choice === 'stock' ? 'A 原版' : 'A+#4249'}</button>
-        )}
-      </div>
-    </div>
-    {monitorConfig && (!monitorConfig.alertsEnabled || !cfg?.enabled) &&
-      <span className="badge badge-warn">提醒暂停，请检查告警总开关和做 T 实时监控</span>}
-  </section>;
 }
 
 /** 设置页：ETF 双 T 互斥 & 个股纯正 T 实时策略与置顶弹窗配置 */
@@ -54,10 +25,6 @@ export function FusionStrategySection({
     monitorConfig?.fusionStrategy ?? DEFAULT_FUSION_STRATEGY_CONFIG;
   const [simFeedback, setSimFeedback] = useState<string | null>(null);
   const [simBusy, setSimBusy] = useState(false);
-
-  const patchFusion = async (patch: Partial<FusionStrategyConfig>) => {
-    await onApplyMonitorPatch({ fusionStrategy: patch });
-  };
 
   const handleSimulate = async (
     action: 'BUY' | 'SELL',
@@ -90,41 +57,15 @@ export function FusionStrategySection({
       )}
       <div className="setting-row">
         <div>
-          <div className="setting-label">启用自选标的做 T 实时监控</div>
+          <div className="setting-label">主提醒 · 做 T {cfg.enabled ? '开' : '关'} · ETF 反 T {cfg.etfReverseEnabled ? '开' : '关'}</div>
           <div className="setting-desc">
-            场内 ETF 的正反 T 互斥，共用同一份可卖底仓。个股只做正 T。开启后默认监控全部适用自选，补采上证50和中证1000。
-            <br />信号按触发价自动记录模拟仓位，不读取券商账户、不下单。请自行核对可卖底仓与资金，未成交可在自选股中清除记录。
+            股票默认 {cfg.stockStrategy === 'stock-trail' ? 'A+#4249' : 'A 原版'} · ETF 默认 {cfg.etfStrategy ?? 'A'}。
+            在策略配置中调整版本、开关和预设。已开仓按原规则退出，关闭做 T 会暂停旧仓判断。
           </div>
         </div>
-        <label className="inline-check">
-          <input
-            type="checkbox"
-            checked={cfg.enabled}
-            disabled={savingMonitor}
-            onChange={(e) => void patchFusion({ enabled: e.target.checked })}
-          />
-          <span>{cfg.enabled ? '已开启' : '已关闭'}</span>
-        </label>
+        <button type="button" className="btn btn-sm" disabled={savingMonitor || !onStrategy}
+          onClick={() => onStrategy?.()}>策略配置 ›</button>
       </div>
-
-      <div className="setting-row">
-        <div>
-          <div className="setting-label">ETF 启用反 T 卖开（常开互斥）</div>
-          <div className="setting-desc">
-            仅对场内 ETF 生效（需持有底仓，严禁用于个股）：放量砸破均价线提示先卖后买，与正 T 共享单户 T+1 份额互不打架。单边暴涨主题 ETF 可按需关闭。
-          </div>
-        </div>
-        <label className="inline-check">
-          <input
-            type="checkbox"
-            checked={cfg.etfReverseEnabled}
-            disabled={savingMonitor || !cfg.enabled}
-            onChange={(e) => void patchFusion({ etfReverseEnabled: e.target.checked })}
-          />
-          <span>{cfg.etfReverseEnabled ? '已开启' : '已关闭'}</span>
-        </label>
-      </div>
-
       <div className="setting-row">
         <div>
           <div className="setting-label">触发后立刻弹出独立置顶提醒窗</div>
@@ -137,58 +78,10 @@ export function FusionStrategySection({
             type="checkbox"
             checked={cfg.popupWindowEnabled}
             disabled={savingMonitor || !cfg.enabled}
-            onChange={(e) => void patchFusion({ popupWindowEnabled: e.target.checked })}
+            onChange={(e) => void onApplyMonitorPatch({ fusionStrategy: { popupWindowEnabled: e.target.checked } })}
           />
           <span>{cfg.popupWindowEnabled ? '已开启' : '已关闭'}</span>
         </label>
-      </div>
-
-      <div className="setting-row">
-        <div>
-          <div className="setting-label">ETF 默认策略</div>
-          <div className="setting-desc">
-            点击前往策略配置，可逐只指定。切换从下一根收完的分钟线生效，已开的 T 始终按原策略和参数退出。
-            <br />A 要求近 3 分钟贴近均价线。D 取消这项要求，使用 12.28 互斥版固定参数，
-            正 T 二冲 45 / 60 分钟，反 T 仅 60 分钟，另有深跌反弹买回。
-          </div>
-        </div>
-        <div className="segmented-group">
-          {(['A', 'D'] as const).map((choice) => (
-            <button key={choice} type="button" disabled={savingMonitor}
-              className={`seg-btn ${(cfg.etfStrategy ?? 'A') === choice ? 'active' : ''}`}
-              onClick={() => onStrategy?.(choice)}
-            >
-              {choice === 'A' ? 'A 经典' : 'D 12.28'}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="setting-row">
-        <div>
-          <div className="setting-label">A 与个股参数预设</div>
-          <div className="setting-desc">
-            标准版的均价线缓冲为 0.2%，二次试探等待 60 分钟。另一套参数分别为 0.1% 和 45 分钟。
-          </div>
-        </div>
-        <div className="segmented-group">
-          {(
-            [
-              ['high_avg_ref', '标准版'],
-              ['same_freq', '0.1% 缓冲'],
-            ] as readonly [FusionStrategyPreset, string][]
-          ).map(([val, label]) => (
-            <button
-              key={val}
-              type="button"
-              className={`seg-btn ${cfg.preset === val ? 'active' : ''}`}
-              disabled={savingMonitor}
-              onClick={() => void patchFusion({ preset: val })}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
       </div>
 
       <div className="setting-row setting-row-stack">
