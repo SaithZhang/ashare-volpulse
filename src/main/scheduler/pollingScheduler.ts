@@ -49,8 +49,9 @@ import type {
   WorkerSyncBarsPayload,
 } from '../plugins';
 import type { CustomHttpProvider, HithinkProvider, MarketDataProvider, SleepLike } from '../providers';
+import { hasHithinkItemTime } from '../providers/hithinkProvider';
 import { DEFAULT_CUSTOM_HTTP_PROVIDER_CONFIG } from '../storage/customProviderSettingsStore';
-import { parseEtfSelection } from '../storage/watchlistService';
+import { parseEtfSelection, parseWatchlistFusionEnabled } from '../storage/watchlistService';
 import type { AppDatabase } from '../storage/database';
 import type { SecretStore } from '../storage/secretStore';
 import { DashboardStateBuilder } from './dashboardStateBuilder';
@@ -58,6 +59,7 @@ import { IntradayBackfillService } from './intradayBackfillService';
 import { MinuteBarAggregator } from './minuteBarAggregator';
 import {
   SEC_15_00_SETTLE,
+  resolveSnapshotMinute,
   buildSymbolNameLookup,
   clearSchedulerMarketStore,
   collectMonitoredSymbols,
@@ -172,6 +174,7 @@ export class PollingScheduler {
   private lastWatchlistSignature = '';
   private mode: CollectorMode = 'IDLE';
   private lastPhase: MarketPhase = 'CLOSED_DAY';
+  private lastContinuousDate: string | null = null;
   private latestState: MarketDashboardState | null = null;
 
   constructor(options: PollingSchedulerOptions) {
@@ -815,6 +818,7 @@ export class PollingScheduler {
     const prevPhase = this.lastPhase;
     const phase = getMarketPhase(nowMs, this.calendarService.getOpenTradingDaySet());
     this.lastPhase = phase;
+    if (phase === 'MORNING_SESSION' || phase === 'AFTERNOON_SESSION') this.lastContinuousDate = todayStr;
 
     const { displayDate, prevDate, mode } = this.calendarService.resolveDatesAndMode(
       todayStr,
@@ -837,8 +841,9 @@ export class PollingScheduler {
     const justClosedSession =
       (prevPhase === 'MORNING_SESSION' && phase === 'LUNCH_BREAK') ||
       (prevPhase === 'AFTERNOON_SESSION' && phase === 'POST_MARKET');
+    let terminal: { snapshots: Map<string, QuoteSnapshot>; receivedAt: number } | undefined;
     if (justClosedSession) {
-      await this.pollAndIngestSnapshots(monitoredSymbols, nameLookup, nowMs, prevPhase);
+      terminal = await this.pollAndIngestSnapshots(monitoredSymbols, nameLookup, nowMs, prevPhase);
       if (this.stopped) return this.buildStoppedFallbackState();
       this.minuteAggregator.flushAllPendingBars(this.displayTradeDate);
       if (phase === 'POST_MARKET' && secondsOfDay >= SEC_15_00_SETTLE && displayDate) {
@@ -848,7 +853,7 @@ export class PollingScheduler {
       this.backfillService.shouldRunPostCloseSettleSnapshot(nowMs, phase, this.displayTradeDate)
     ) {
       // 15:00:15 收盘集合竞价二次结算补抓（仅执行 1 次），避免 15:00:01 瞬间尚未推送尾盘撮合额
-      await this.pollAndIngestSnapshots(monitoredSymbols, nameLookup, nowMs, 'AFTERNOON_SESSION');
+      terminal = await this.pollAndIngestSnapshots(monitoredSymbols, nameLookup, nowMs, 'AFTERNOON_SESSION');
       if (this.stopped) return this.buildStoppedFallbackState();
       this.minuteAggregator.flushAllPendingBars(this.displayTradeDate);
       this.backfillService.markSettleSnapshotDoneFor(displayDate);
@@ -868,9 +873,12 @@ export class PollingScheduler {
 
     // 5. 交易时段执行批量快照拉取与跨源基线检查；非交易时段零高频请求，直接复盘
     let received = new Map<string, QuoteSnapshot>();
+    let responseAt = terminal ? terminal.receivedAt : 0;
     if (mode === 'LIVE') {
-      received = await this.pollAndIngestSnapshots(monitoredSymbols, nameLookup, nowMs, phase);
+      const batch = await this.pollAndIngestSnapshots(monitoredSymbols, nameLookup, nowMs, phase);
       if (this.stopped) return this.buildStoppedFallbackState();
+      received = batch.snapshots;
+      responseAt = batch.receivedAt;
       await this.backfillService.maybeRealignCybIntradayBaseline(displayDate, prevDate);
       if (this.stopped) return this.buildStoppedFallbackState();
     }
@@ -898,6 +906,31 @@ export class PollingScheduler {
       watchlistItems,
       fusionWatchlistItems: this.fusionEnabled ? this.db.getWatchlist() : undefined,
     });
+    // 仅旁路记录真实收盘报价。补抓不进入 journalFrame，不推进引擎或改变已完成的判断。
+    if (!this.stopped && this.fusionEnabled && displayDate === todayStr && this.lastContinuousDate === todayStr &&
+        responseAt >= nowMs &&
+        (terminal || phase === 'MORNING_SESSION' || phase === 'AFTERNOON_SESSION')) {
+      try {
+        const edge = resolveSnapshotMinute(responseAt);
+        if (edge?.elapsedSeconds === 60 && getShanghaiParts(responseAt).dateStr === todayStr &&
+            (edge.minuteIndex === 119 ? phase === 'MORNING_SESSION' || phase === 'LUNCH_BREAK'
+              : phase === 'AFTERNOON_SESSION' || phase === 'POST_MARKET') &&
+            watchlistItems.some(w => w.symbol === '588000.SH' && parseWatchlistFusionEnabled(w)) &&
+            state.liveStrategyJournal?.summaries.some(s => s.symbol === '588000.SH' && s.status !== 'PAUSED')) {
+          const q = (terminal?.snapshots ?? received).get('588000.SH');
+          const stamp = q && resolveSnapshotMinute(q.timestampMs);
+          const valid = q && q.symbol === '588000.SH' && q.tradeDate === todayStr &&
+            q.timestampMs <= responseAt && getShanghaiParts(q.timestampMs).dateStr === todayStr &&
+            stamp?.elapsedSeconds === 60 && stamp.minuteIndex === edge.minuteIndex &&
+            // 同花顺可能回退批次或本机时间，只有逐标的时间能作为独立证据。
+            (q.source !== 'hithink' || hasHithinkItemTime(q)) &&
+            [q.price, q.turnover, q.volumeShares].every(x => Number.isFinite(x) && x > 0);
+          this.db.journal.recordCloseQuote(todayStr, edge.minuteIndex, nowMs, responseAt, valid ? q : undefined);
+        }
+      } catch {
+        state.liveStrategyJournal?.warnings.push('收盘快照留存失败，未补算策略');
+      }
+    }
     this.lastTickConfigRevision = tickConfigRev;
     this.latestState = state;
     if (!this.stopped) {
@@ -1262,21 +1295,22 @@ export class PollingScheduler {
     nameLookup: ReadonlyMap<string, string>,
     nowMs: number,
     phase: MarketPhase
-  ): Promise<Map<string, QuoteSnapshot>> {
+  ) {
     const snapshots = await this.failover.pollSnapshots({
       symbols,
       nameLookup,
       nowMs,
       isStopped: () => this.stopped,
     });
-    if (!snapshots || this.stopped) return new Map();
+    const receivedAt = this.nowFn();
+    if (!snapshots || this.stopped) return { snapshots: new Map<string, QuoteSnapshot>(), receivedAt };
     this.minuteAggregator.ingestSnapshots({
       snapshots,
       displayTradeDate: this.displayTradeDate,
       nowMs,
       phase,
     });
-    return snapshots;
+    return { snapshots, receivedAt };
   }
 
   private collectSymbols(watchlistItems: readonly WatchlistItemRow[]): string[] {

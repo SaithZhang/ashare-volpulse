@@ -248,6 +248,23 @@ export class LiveJournalStore {
       .run(state.summary.runId, date, at, kind, inputId, state.configId ?? null, rule, JSON.stringify(details));
   }
 
+  /** 收盘行情凭据与决策、成交、恢复点分表。相同量价只留首次观察，结算修订追加。 */
+  recordCloseQuote(date: string, minute: number, tickAt: number, receivedAt: number, q?: QuoteSnapshot) {
+    this.db.exec(`CREATE TABLE IF NOT EXISTS journal_close_quotes (
+      symbol TEXT NOT NULL, trade_date TEXT NOT NULL, minute INTEGER NOT NULL CHECK(minute IN (119,239)),
+      tick_at INTEGER NOT NULL, received_at INTEGER NOT NULL, quote_at INTEGER, source TEXT,
+      price REAL, volume REAL, turnover REAL, fingerprint TEXT NOT NULL,
+      PRIMARY KEY(symbol,trade_date,minute,fingerprint)
+    ) WITHOUT ROWID`);
+    // 未核实时留空，绝不把请求时间、盘后回填或上一帧的估算值当作行情。
+    this.db.prepare(`INSERT INTO journal_close_quotes
+      (symbol,trade_date,minute,tick_at,received_at,quote_at,source,price,volume,turnover,fingerprint)
+      VALUES('588000.SH',?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
+      .run(date, minute, tickAt, receivedAt, q?.timestampMs ?? null, q?.source ?? null,
+        q?.price ?? null, q?.volumeShares ?? null, q?.turnover ?? null,
+        q ? JSON.stringify([q.price, q.volumeShares, q.turnover]) : 'unverified');
+  }
+
   record(batch: FusionEvaluationBatchInput, base: FusionStrategyConfig, frame: ReceivedFrame) {
     const date = batch.tradeDate;
     const at = frame.observedAt;

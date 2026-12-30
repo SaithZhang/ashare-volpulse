@@ -175,6 +175,12 @@ export function parseHithinkSearchResults(data: unknown, limit = 10): TickerSear
   return results;
 }
 
+// 只给收盘凭据区分逐标的时间和回退时间，不改变对外快照及原有策略取时。
+const timedQuotes = new WeakSet<QuoteSnapshot>();
+export function hasHithinkItemTime(quote: QuoteSnapshot): boolean {
+  return timedQuotes.has(quote);
+}
+
 /**
  * 解析同花顺指数/个股快照 data.item[]。
  * 依据 docs/DATA_SOURCES.md §4.4：
@@ -220,7 +226,8 @@ export function parseHithinkSnapshotData(
     const openVal = parseStrictFiniteNumber(item.open ?? item.open_price);
     const highVal = parseStrictFiniteNumber(item.high ?? item.high_price);
     const lowVal = parseStrictFiniteNumber(item.low ?? item.low_price);
-    const timestampMs = parseHithinkTimestampMs(item.timestamp, batchTs);
+    const itemTime = parseHithinkTimestampMs(item.timestamp, NaN);
+    const timestampMs = Number.isNaN(itemTime) ? batchTs : itemTime;
     const { dateStr: tradeDate } = getShanghaiParts(timestampMs);
 
     result.set(symbol, {
@@ -239,6 +246,7 @@ export function parseHithinkSnapshotData(
       timestampMs,
       source: 'hithink',
     });
+    if (Number.isFinite(itemTime)) timedQuotes.add(result.get(symbol)!);
   }
 
   return result;

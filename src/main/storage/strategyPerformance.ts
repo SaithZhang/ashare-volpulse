@@ -32,7 +32,7 @@ interface Lot {
 function history(v: PerformanceVersion) {
   return { v, v3: v.strategyId.startsWith('V3'), marks: new Map<number, Mark>(),
     quotes: new Map<number, Mark[]>(), lots: new Map<string, Lot>(), breaks: new Set<number>(),
-    holding: false, warnings: new Set<string>(), resets: new Map<number, number>() };
+    sessions: new Set<number>(), holding: false, warnings: new Set<string>(), resets: new Map<number, number>() };
 }
 type History = ReturnType<typeof history>;
 interface Details {
@@ -84,6 +84,10 @@ function load(db: DatabaseSync, runs: Map<string, History>, calendar: string[], 
     }
     const h = runs.get(run)!;
     const minute = closedAt(at), k = day * 240 + Math.max(0, minute);
+    // 按真实观察时段归属。13:00 首帧的闭合分钟仍可能为上午的 119。
+    const current = timestampToMinuteIndex(at);
+    if (current !== null && (row.kind === 'DECISION' || row.kind === 'SKIP'))
+      h.sessions.add(day * 240 + (current < 120 ? 119 : 239));
     if (!d) { h.breaks.add(k); h.warnings.add('事件内容损坏'); continue; }
     if (row.input !== lastInput) { input = parse<Input>(row.input); lastInput = row.input; }
     const q = input?.quote, bar = input?.closed;
@@ -202,6 +206,22 @@ export function readStrategyPerformance(db: DatabaseSync, query: StrategyPerform
   }
   const first = axis.indexOf(dates[0]);
   load(db, runs, axis, from, until, symbol, report.warnings);
+  // 只在检查完全部决策后提示。后续正常消费的 119 不误报，不补 marks 或改动收益。
+  if (symbol === '588000.SH' && exists.get('journal_close_quotes')) {
+    const days = new Map(dates.map((date, i) => [date, first + i]));
+    for (const row of db.prepare(`SELECT trade_date,minute,max(quote_at) AS stamp FROM journal_close_quotes
+        WHERE symbol=? AND trade_date BETWEEN ? AND ? GROUP BY trade_date,minute`).all(symbol, dates[0], until)) {
+      const day = days.get(String(row.trade_date));
+      if (day === undefined) continue;
+      const k = day * 240 + Number(row.minute);
+      for (const h of runs.values()) {
+        if (!h.sessions.has(k)) continue;
+        const label = `${row.trade_date} ${row.minute === 119 ? '11:30' : '15:00'}`;
+        if (!row.stamp) h.warnings.add(label + ' 缺可核验收盘快照，全天行情完整性未确认');
+        else if (!h.marks.has(k)) h.warnings.add(label + ' 收盘快照已到但无策略决策');
+      }
+    }
+  }
   const histories = [...versions.values()];
   const ordered = [...histories].sort((a, b) => key(a.v).localeCompare(key(b.v)));
   let conflicts = 0;

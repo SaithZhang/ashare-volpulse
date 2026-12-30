@@ -3111,3 +3111,147 @@ describe('策略双中心对调度的隔离', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
+
+describe('588000 收盘报价与盘中判断分离', () => {
+  const symbol = '588000.SH', day = '2026-11-24';
+  const version = { strategyId: 'V3', version: 'd7508da-1' };
+  const query = { symbol, period: 'today', mode: 'native', versions: [version], baseline: version } as const;
+  async function setup(pm: boolean) {
+    const { parseHithinkSnapshotData } = await import('../../src/main/providers/hithinkProvider');
+    const { readStrategyPerformance } = await import('../../src/main/storage/strategyPerformance');
+    const dir = mkdtempSync(join(process.cwd(), '.close-test-'));
+    const file = join(dir, 'test.db');
+    const db = new AppDatabase(file);
+    const audit = new DatabaseSync(file, { readOnly: true });
+    const edge = shanghaiToTimestampMs(day, pm ? 15 : 11, pm ? 0 : 30, 0);
+    let now = edge - 65000, stamp = now, delay = 0, kind = 'normal', price = 1;
+    db.upsertWatchlistItem({ symbol, name: symbol, sortOrder: 0, alertEnabled: true, customThresholdsJson: null });
+    expect(db.journal.setEnabled({ ...version, revision: 0, enabled: true, tradeDate: day }, now - 1).ok).toBe(true);
+    const provider = createFakeProvider('tencent', {
+      fetchIntradayMinutes: async code => [day, '2026-11-23'].map(date => makeIntradayDay({
+        symbol: code, tradeDate: date, barCount: date !== day ? 240 : pm ? 238 : 118, baseTurnoverPerMin: 1000,
+      })),
+      fetchBatchSnapshots: vi.fn(async codes => {
+        now += delay;
+        const map = new Map<string, QuoteSnapshot>();
+        for (const code of codes) {
+          if (code === symbol && kind === 'missing') continue;
+          const snap = makeSnapshot({ symbol: code, tradeDate: day, timestampMs: stamp, turnover: 20000000, price, prevClose: 1 });
+          snap.volumeShares = 20000000;
+          if (code === symbol && kind.startsWith('ths')) {
+            const item = { thscode: symbol, last_price: price, volume: 2e7, turnover: 20000000,
+              timestamp: kind === 'ths' ? stamp : undefined };
+            map.set(code, parseHithinkSnapshotData({ item: [item], timestamp: kind === 'ths-batch' ? stamp : undefined }, stamp).get(code)!);
+          } else map.set(code, snap);
+        }
+        return map;
+      }),
+    });
+    const dispatch = vi.fn((event: AlertEventInput) => db.insertAlertEvent(event));
+    const scheduler = new PollingScheduler({ database: db, primarySnapshotProvider: provider,
+      primaryIntradayProvider: provider, secondarySnapshotProvider: createFakeProvider('sina'),
+      secondaryIntradayProvider: createFakeProvider('eastmoney'), hithinkProvider: createFakeHithink({configured:true}),
+      fusionStrategy: { enabled: true }, alertConfig: { enabled: true }, nowFn: () => now,
+      sleepFn: async () => {}, backfillDelayMs: 0, onAlertTriggered: dispatch });
+    const tick = (request: number, quote = request, lag = 0, source = 'normal', next = 1) => {
+      now = edge + request; stamp = edge + quote; delay = lag; kind = source; price = next;
+      return scheduler.tickOnce();
+    };
+    const report = () => readStrategyPerformance(audit, { ...query, versions: [version] }, day);
+    const warnings = () => report().rows[0].warnings.join(' ');
+    const evidence = () => audit.prepare('SELECT * FROM journal_close_quotes ORDER BY received_at').all();
+    const snapshot = () => ({ alerts: dispatch.mock.calls, positions: db.getFusionPositions(),
+      events: audit.prepare("SELECT kind,recorded_at,rule FROM journal_events ORDER BY id").all(),
+      signals: db.journal.snapshot(day).signals.length });
+    return { db, audit, edge, tick, report, warnings, evidence, snapshot, provider,
+      close() { audit.close(); db.close(); rmSync(dir, { recursive: true, force: true }); } };
+  }
+
+  it.each([false, true])('跨过整秒的真实补抓只留行情，原决策、主提醒、成交不变 pm=%s', async pm => {
+    const f = await setup(pm);
+    try {
+      await f.tick(-65000); await f.tick(-2000);
+      expect(f.warnings()).not.toContain('收盘快照');
+      const before = f.snapshot();
+      const report = f.report();
+      const after = await f.tick(2000, 1000);
+      expect(after.status.mode).toBe('REPLAY');
+      expect(f.evidence()).toMatchObject([{ minute: pm ? 239 : 119, tick_at: f.edge + 2000,
+        quote_at: f.edge + 1000, received_at: f.edge + 2000, price: 1 }]);
+      expect(f.snapshot()).toEqual(before);
+      const result = f.report();
+      expect(result.rows[0].warnings.join()).toContain((pm ? '15:00' : '11:30') + ' 收盘快照已到但无策略决策');
+      result.rows[0].warnings = report.rows[0].warnings;
+      expect(result).toEqual(report);
+      expect(f.provider.fetchBatchSnapshots).toHaveBeenCalledTimes(3);
+      if (pm) {
+        await f.tick(15000, 1000);
+        expect(f.evidence()).toHaveLength(1);
+        expect(f.snapshot()).toEqual(before);
+      } else {
+        await f.tick(5401000);
+        expect(f.warnings()).not.toContain('11:30 收盘快照已到');
+      }
+    } finally { f.close(); }
+  });
+
+  it.each([false, true])('发起在盘内、响应过界，不倒填决策，后续相同报价去重 pm=%s', async pm => {
+    const f = await setup(pm);
+    try {
+      await f.tick(-65000);
+      await f.tick(-2000, 0, 4000);
+      expect(f.evidence()).toMatchObject([{ tick_at: f.edge - 2000, quote_at: f.edge, received_at: f.edge + 2000 }]);
+      expect(f.audit.prepare("SELECT count(*) n FROM journal_events WHERE recorded_at>=? AND kind='DECISION'").get(f.edge)?.n).toBe(0);
+      await f.tick(5000, 0);
+      expect(f.evidence()).toHaveLength(1);
+      expect(f.warnings()).toContain('收盘快照已到但无策略决策');
+    } finally { f.close(); }
+  });
+
+  it.each([false, true])('准时真实收盘决策不误报，午休和盘后无额外策略输入 pm=%s', async pm => {
+    const f = await setup(pm);
+    try {
+      await f.tick(-65000); await f.tick(-2000); await f.tick(0);
+      const before = f.snapshot();
+      expect(f.audit.prepare(`SELECT count(*) n FROM journal_events e JOIN journal_runs r ON e.run=r.id
+        WHERE r.strategy='V3' AND e.kind='DECISION' AND e.recorded_at=?`).get(f.edge)?.n).toBe(1);
+      await f.tick(2000, 0);
+      expect(f.evidence()).toHaveLength(1);
+      expect(f.warnings()).not.toContain('收盘快照');
+      expect(f.snapshot()).toEqual(before);
+    } finally { f.close(); }
+  });
+
+  it.each(['missing', 'future', 'stale', 'ths-batch', 'ths-local', 'ths'])('收盘核验 %s，结算修订只追加', async source => {
+    const f = await setup(true);
+    try {
+      await f.tick(-65000); await f.tick(-2000);
+      await f.tick(2000, source === 'future' ? 3000 : source === 'stale' ? -2000 : 0, 0, source);
+      expect(f.evidence()[0].quote_at).toBe(source === 'ths' ? f.edge : null);
+      expect(f.warnings()).toContain(source === 'ths' ? '收盘快照已到' : '缺可核验收盘快照');
+      await f.tick(15000, 12000, 0, 'normal', 1.01);
+      expect(f.evidence().map(r => r.price)).toEqual([source === 'ths' ? 1 : null, 1.01]);
+      expect(f.warnings()).not.toContain('缺可核验收盘快照');
+      expect(f.warnings()).toContain('收盘快照已到');
+    } finally { f.close(); }
+  });
+
+  it('只读旧库查询和冷启动盘后不建凭据表，写入失败不影响主流程', async () => {
+    const f = await setup(true);
+    try {
+      await f.tick(-65000); await f.tick(-2000);
+      f.report();
+      const before = f.snapshot();
+      vi.spyOn(f.db.journal, 'recordCloseQuote').mockImplementation(() => { throw Error('storage'); });
+      const state = await f.tick(2000);
+      expect(state.liveStrategyJournal?.warnings.join()).toContain('收盘快照留存失败');
+      expect(f.snapshot()).toEqual(before);
+      expect(f.audit.prepare("SELECT 1 FROM sqlite_master WHERE name='journal_close_quotes'").get()).toBeUndefined();
+    } finally { f.close(); }
+    const cold = await setup(true);
+    try {
+      await cold.tick(15000);
+      expect(cold.audit.prepare("SELECT 1 FROM sqlite_master WHERE name='journal_close_quotes'").get()).toBeUndefined();
+    } finally { cold.close(); }
+  });
+});
