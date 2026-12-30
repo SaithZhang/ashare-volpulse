@@ -1,3 +1,5 @@
+import { closedMinuteAt, LiveJournalStore, resetRow, validReason } from './liveStrategyJournal';
+import type { ResetMainStrategyPositionRequest, ResetStrategyPositionResult } from '../../shared/liveStrategyJournal';
 import { readIntradayEvents } from './intradayEvents';
 import { buildIntradayBook } from '../../shared/intradayTrades';
 import fs from 'node:fs';
@@ -40,6 +42,11 @@ import type {
 export class AppDatabase {
   private readonly db: DatabaseSync;
   private closed = false;
+  private journalStore?: LiveJournalStore;
+
+  get journal(): LiveJournalStore {
+    return this.journalStore ??= new LiveJournalStore(this.db);
+  }
 
   constructor(dbPath: string) {
     if (dbPath !== ':memory:') {
@@ -921,6 +928,63 @@ export class AppDatabase {
     } catch {
       console.warn('[fusion] 本地复盘记录未写入');
       return false;
+    }
+  }
+
+  /** 以原始入场事件匹配当前唯一未平笔。校验和写入共享同一个写事务。 */
+  resetMainPosition(req: ResetMainStrategyPositionRequest, current: FusionPositionRow | undefined,
+    now: number): ResetStrategyPositionResult & { row?: FusionPositionRow } {
+    const reject = { ok: false, message: '原始入场与当前跟踪不一致、已修改或已中止，请刷新' };
+    if (!req || !Number.isSafeInteger(req.entryId) || req.entryId <= 0 || !Number.isSafeInteger(req.entryAt) ||
+        !validReason(req.reason) || !current || current.status !== 'OPEN' || req.symbol !== current.symbol ||
+        req.entryAt > now || now < current.updatedAt) return reject;
+    const { symbol, entryId, entryAt } = req;
+    const date = getShanghaiParts(now).dateStr;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const stored = this.getFusionPositions().find(r => r.symbol === symbol);
+      const book = buildIntradayBook(date, now, readIntradayEvents(this.db, date, now));
+      const open = book.trades.filter(t => t.entry.symbol === symbol && !t.exit && !t.canceled);
+      const trade = open[0];
+      const entry = trade?.entry;
+      const meta = entry?.fusionMeta;
+      const minute = timestampToMinuteIndex(entryAt);
+      const original = this.db.prepare('SELECT minute_index FROM alert_events WHERE id=?').get(entryId);
+      if (!stored || stored.status !== 'OPEN' || open.length !== 1 || trade.edited ||
+          entry.id !== entryId || entry.createdAt !== entryAt || original?.minute_index !== minute ||
+          !meta.isEntry || meta.limitBlocked ||
+          entry.tradeDate !== current.entryDate || minute === null || current.entryMinuteIndex !== closedMinuteAt(entryAt) ||
+          meta.triggerPrice !== current.entryPrice || (meta.tradeSide ?? 'FWD') !== current.side ||
+          stored.pendingExitReason !== current.pendingExitReason ||
+          stored.entriesTodayDate !== current.entriesTodayDate || stored.lastEvalDate !== current.lastEvalDate ||
+          stored.lastEvalMinuteIndex !== current.lastEvalMinuteIndex || stored.side !== current.side || stored.entryDate !== current.entryDate ||
+          stored.entryMinuteIndex !== current.entryMinuteIndex || stored.entryPrice !== current.entryPrice ||
+          stored.settlementDate !== current.settlementDate || stored.availShares !== current.availShares ||
+          stored.frozenShares !== current.frozenShares || stored.entriesTodayCount !== current.entriesTodayCount ||
+          stored.revEntriesTodayCount !== current.revEntriesTodayCount || stored.updatedAt !== current.updatedAt ||
+          JSON.stringify(stored.entryConfig) !== JSON.stringify(current.entryConfig) ||
+          (meta.stockStrategy && meta.stockStrategy !== current.entryConfig?.stockStrategy) ||
+          (meta.etfStrategy && meta.etfStrategy !== current.entryConfig?.etfStrategy) ||
+          this.db.prepare(`SELECT 1 FROM fusion_review_events WHERE symbol=? AND recorded_at>=?
+            AND kind IN ('EDIT_PRICE','CLEAR','MANUAL_ENTRY') LIMIT 1`).get(symbol, entryAt)) {
+        this.db.exec('ROLLBACK');
+        return reject;
+      }
+      const row = resetRow(current, now);
+      const details = { entryId, entryAt, reason: req.reason.trim(), before: current, after: row };
+      this.db.exec(`CREATE TABLE IF NOT EXISTS main_position_resets (
+        entry_id INTEGER NOT NULL, entry_at INTEGER NOT NULL, symbol TEXT NOT NULL, reset_at INTEGER NOT NULL,
+        details TEXT NOT NULL, PRIMARY KEY(entry_id,entry_at,symbol))`);
+      this.db.prepare('INSERT INTO main_position_resets VALUES(?,?,?,?,?)')
+        .run(entryId, entryAt, symbol, now, JSON.stringify(details));
+      this.upsertFusionPosition(row);
+      if (!this.recordFusionReview({ kind: 'CLEAR', symbol, recordedAt: now, details,
+        dedupKey: 'MAIN_RESET:' + entryId + ':' + entryAt })) throw new Error('中止记录未保存');
+      this.db.exec('COMMIT');
+      return { ok: true, message: '已中止该笔主提醒跟踪，保留原信号和交收状态', row };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
     }
   }
 

@@ -39,6 +39,7 @@ import type {
   ManagedIndexThresholdMap,
   MarketDashboardState,
   MarketThresholdRules,
+  QuoteSnapshot,
   TickerSearchResult,
   WatchlistItemRow,
 } from '../../shared/types';
@@ -361,6 +362,37 @@ export class PollingScheduler {
 
   getFusionPositions(): FusionPositionRow[] {
     return this.db.getFusionPositions();
+  }
+
+  resetStrategyPosition(req: import('../../shared/liveStrategyJournal').ResetStrategyPositionRequest |
+    import('../../shared/liveStrategyJournal').ResetMainStrategyPositionRequest, main: boolean) {
+    const state = this.latestState;
+    const date = state?.status.tradeDate;
+    if (!state || !date || this.stopped || state.status.replay || !req || typeof req !== 'object' ||
+        main !== ('entryId' in req)) return { ok: false, message: '当前无法核验原始持仓' };
+    const now = this.nowFn();
+    const result = 'entryId' in req ? this.stateBuilder.resetMainPosition(req, now) : this.db.journal.reset(req, now);
+    if (!result.ok) return result;
+    // 直接推送提交后的投影，不为一次操作发起行情请求或重跑策略。
+    try {
+      const next = { ...state };
+      if ('entryId' in req) {
+        next.intradayBook = this.db.getIntradayBook(date, now);
+        if (state.fusion) {
+          const symbolStates = { ...state.fusion.symbolStates };
+          const prior = symbolStates[req.symbol];
+          if (prior) symbolStates[req.symbol] = { ...prior, inPosition: false, positionSide: null,
+            entryDate: null, entryPrice: null, holdTradingDays: 0, unrealizedPct: null,
+            stopLossPrice: null, pendingExitReason: null, statusHint: '已中止跟踪' };
+          next.fusion = { ...state.fusion, positions: this.db.getFusionPositions(), symbolStates };
+        }
+      } else next.liveStrategyJournal = this.db.journal.snapshot(date);
+      this.latestState = next;
+      this.onStateUpdate?.(next);
+    } catch {
+      return { ok: true, message: '已中止，界面等待下次行情刷新' };
+    }
+    return result;
   }
 
   clearFusionPosition(symbol: string): FusionPositionRow[] {
@@ -801,8 +833,9 @@ export class PollingScheduler {
     this.backfillService.clearForceReconcilePending();
 
     // 5. 交易时段执行批量快照拉取与跨源基线检查；非交易时段零高频请求，直接复盘
+    let received = new Map<string, QuoteSnapshot>();
     if (mode === 'LIVE') {
-      await this.pollAndIngestSnapshots(monitoredSymbols, nameLookup, nowMs, phase);
+      received = await this.pollAndIngestSnapshots(monitoredSymbols, nameLookup, nowMs, phase);
       if (this.stopped) return this.buildStoppedFallbackState();
       await this.backfillService.maybeRealignCybIntradayBaseline(displayDate, prevDate);
       if (this.stopped) return this.buildStoppedFallbackState();
@@ -816,6 +849,7 @@ export class PollingScheduler {
 
     // 7. 调用 src/core/ 引擎计算最新全量看板状态并推送回调
     const state = this.stateBuilder.buildDashboardState({
+      journalFrame: { quotes: received, closed: this.minuteAggregator.receivedBars, observedAt: this.nowFn() },
       mode,
       phase,
       nowMs,
@@ -1194,20 +1228,21 @@ export class PollingScheduler {
     nameLookup: ReadonlyMap<string, string>,
     nowMs: number,
     phase: MarketPhase
-  ): Promise<void> {
+  ): Promise<Map<string, QuoteSnapshot>> {
     const snapshots = await this.failover.pollSnapshots({
       symbols,
       nameLookup,
       nowMs,
       isStopped: () => this.stopped,
     });
-    if (!snapshots || this.stopped) return;
+    if (!snapshots || this.stopped) return new Map();
     this.minuteAggregator.ingestSnapshots({
       snapshots,
       displayTradeDate: this.displayTradeDate,
       nowMs,
       phase,
     });
+    return snapshots;
   }
 
   private collectSymbols(watchlistItems: readonly WatchlistItemRow[]): string[] {

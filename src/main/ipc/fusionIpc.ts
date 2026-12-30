@@ -27,6 +27,19 @@ import type { MainIpcContext } from './types';
 export function registerFusionIpcHandlers(ctx: MainIpcContext): void {
   const { ipcMain, runtime } = ctx;
 
+  for (const channel of [IPC_CHANNELS.RESET_STRATEGY_POSITION, IPC_CHANNELS.RESET_MAIN_STRATEGY_POSITION]) {
+    ipcMain.handle(channel, (_event, request) => {
+      if (!runtime.scheduler || runtime.replayEngine || runtime.isCleanupInProgress) {
+        return { ok: false, message: '回放或调度未就绪，无法中止' };
+      }
+      try {
+        return runtime.scheduler.resetStrategyPosition(request, channel === IPC_CHANNELS.RESET_MAIN_STRATEGY_POSITION);
+      } catch {
+        return { ok: false, message: '中止未保存，请核对本地存储后刷新' };
+      }
+    });
+  }
+
   ipcMain.handle(IPC_CHANNELS.FUSION_COMPARE, (_event, scope: unknown, choices: ComparisonChoice[]) => {
     const controller = runtime.interactiveReplayController;
     if (!controller) return null;

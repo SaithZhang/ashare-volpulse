@@ -6,6 +6,7 @@ export interface ManualChange {
   symbol: string;
   createdAt: number;
   kind: 'CLEAR' | 'EDIT_PRICE' | 'MANUAL_ENTRY';
+  resetReason?: string | null;
   beforeSide?: string | null;
   afterSide?: string | null;
   beforeDate?: string | null;
@@ -19,6 +20,8 @@ export interface SignalTrade {
   blocked?: ReplayFusionSignal;
   edited?: boolean;
   canceled?: boolean;
+  resetAt?: number;
+  resetReason?: string;
 }
 export interface IntradayBook {
   signals: ReplayFusionSignal[];
@@ -57,6 +60,10 @@ export function buildIntradayBook(date: string, until: number, events: readonly 
         prior.edited = true;
       } else {
         prior.canceled = true;
+        if (row.resetReason) {
+          prior.resetAt = row.createdAt;
+          prior.resetReason = row.resetReason;
+        }
         open.delete(symbol);
       }
       continue;
@@ -106,7 +113,7 @@ export function buildIntradayBook(date: string, until: number, events: readonly 
     }
   }
   return { signals, gaps, trades: trades.filter(t => t.entry.tradeDate === date ||
-    t.exit?.tradeDate === date || (!t.exit && !t.canceled)).reverse() };
+    t.exit?.tradeDate === date || (t.resetAt && getShanghaiParts(t.resetAt).dateStr === date) || (!t.exit && !t.canceled)).reverse() };
 }
 
 function validPrice(p: unknown): p is number {

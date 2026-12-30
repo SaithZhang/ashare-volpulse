@@ -827,6 +827,11 @@ export class FusionStrategyEngine {
     return structuredClone([...this.positions.values()]);
   }
 
+  /** 仅在单笔中止事务成功后同步，保留其他标的、当日去重键和历史信号。 */
+  applyCommittedReset(row: FusionPositionRow): void {
+    this.positions.set(row.symbol, structuredClone(row));
+  }
+
   /** 用户手动清除/忽略某只标的的跟踪状态（标记已平仓或未买入/未卖出） */
   clearPosition(symbol: string, nowMs: number): FusionPositionRow {
     const sym = symbol.trim().toUpperCase();

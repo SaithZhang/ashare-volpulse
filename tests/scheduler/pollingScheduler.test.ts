@@ -1,4 +1,9 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it, vi } from 'vitest';
+import { FusionStrategyEngine } from '../../src/core/fusionStrategyEngine';
 import { minuteIndexToLabel, shanghaiToTimestampMs } from '../../src/core/tradingClock';
 import {
   HithinkProvider,
@@ -2541,6 +2546,312 @@ describe('PollingScheduler', () => {
       expect(triggeredAfterRestart).toHaveLength(0);
     } finally {
       db.close();
+    }
+  });
+});
+
+// 真实调度、回补、分钟聚合、引擎和 SQLite；仅替换外部行情和时钟。
+function journalFixture(db: AppDatabase, alerts = false, day = '2026-11-24') {
+  let now = shanghaiToTimestampMs(day, 9, 59, 15);
+  let price = 1.005;
+  let missing = false;
+  const symbols = ['588000.SH', '603986.SH'];
+  for (const symbol of [...symbols, '600176.SH']) {
+    db.upsertWatchlistItem({ symbol, name: symbol, sortOrder: 0, alertEnabled: false,
+      customThresholdsJson: symbols.includes(symbol) ? null : '{"fusionEnabled":false}' });
+  }
+  const primary = createFakeProvider('tencent', {
+    fetchIntradayMinutes: async symbol => {
+      const today = makeIntradayDay({ symbol, tradeDate: day, barCount: 30, baseTurnoverPerMin: 2e9 });
+      if (symbols.includes(symbol)) {
+        let amount = 0;
+        for (const bar of today.bars) {
+          bar.barTurnover = bar.minuteIndex < 20 ? 100 : bar.minuteIndex < 25 ? 50 : 160;
+          amount += bar.barTurnover;
+          bar.cumVolume = bar.cumTurnover = amount;
+          bar.price = bar.minuteIndex < 29 ? 1 : 1.005;
+        }
+      }
+      return [today, makeIntradayDay({ symbol, tradeDate: day === '2026-11-24' ? '2026-11-23' : '2026-11-24',
+        barCount: 240, baseTurnoverPerMin: 1e9 })];
+    },
+    fetchBatchSnapshots: async codes => {
+      const map = new Map<string, QuoteSnapshot>();
+      for (const symbol of codes) {
+        if (missing && symbols.includes(symbol)) continue;
+        const turnover = symbols.includes(symbol) ? 3050 : 62e9;
+        const snap = makeSnapshot({ symbol, tradeDate: day, timestampMs: now, price, prevClose: 1, turnover });
+        if (symbols.includes(symbol)) snap.volumeShares = turnover;
+        map.set(symbol, snap);
+      }
+      return map;
+    },
+  });
+  const dispatch = vi.fn((event: AlertEventInput) => db.insertAlertEvent(event));
+  const scheduler = new PollingScheduler({
+    database: db, primaryIntradayProvider: primary, primarySnapshotProvider: primary,
+    secondaryIntradayProvider: createFakeProvider('eastmoney'), secondarySnapshotProvider: createFakeProvider('sina'),
+    hithinkProvider: createFakeHithink({ configured: true,
+      tradingDays: ['2026-11-22', '2026-11-23', '2026-11-24', '2026-11-25'] }),
+    nowFn: () => now, sleepFn: async () => {}, backfillDelayMs: 0, onAlertTriggered: dispatch,
+    fusionStrategy: { enabled: true, maxEntriesPerDay: 2 }, alertConfig: { enabled: alerts },
+  });
+  return { scheduler, dispatch, tick: async (offset = 0, nextPrice = 1.005, skip = false) => {
+    now += offset;
+    price = nextPrice;
+    missing = skip;
+    return scheduler.tickOnce();
+  } };
+}
+
+describe('前向静默账本', () => {
+  it('无面板、普通告警关闭仍按真实聚合闭合分钟双跑，回补和缺报不能产生买卖点', async () => {
+    const db = new AppDatabase(':memory:');
+    const { scheduler, tick, dispatch } = journalFixture(db);
+    const first = (await tick()).liveStrategyJournal!;
+    expect(first.signals).toHaveLength(0);
+    expect(first.summaries).toHaveLength(4);
+    expect(first.summaries.every(s => s.status === 'SKIPPED')).toBe(true);
+    const next = (await tick(60_000)).liveStrategyJournal!;
+    expect(next.signals.map(s => s.strategy).sort()).toEqual(['A', 'D', 'stock', 'stock-trail']);
+    expect(next.positions).toHaveLength(4);
+    expect(new Set(next.positions.map(p => p.runId)).size).toBe(4);
+    expect(db.getFusionPositions()).toEqual([]);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect((await tick()).liveStrategyJournal?.signals).toHaveLength(4);
+    const absent = (await tick(3000, .97, true)).liveStrategyJournal!;
+    expect(absent.signals).toHaveLength(4);
+    expect(absent.summaries.every(s => s.status === 'SKIPPED')).toBe(true);
+    scheduler.updateFusionStrategy({ enabled: false });
+    expect((await tick(3000, .97)).liveStrategyJournal?.summaries.every(s => s.status === 'PAUSED')).toBe(true);
+    expect(db.journal.snapshot(first.tradeDate).signals).toHaveLength(4);
+    db.close();
+  });
+
+  it('盘中启动仅收到回补形态不追报，历史回放与昨日快照不能转成实录', async () => {
+    const db = new AppDatabase(':memory:');
+    const { tick } = journalFixture(db);
+    const record = vi.spyOn(db.journal, 'record');
+    const first = (await tick(60_000)).liveStrategyJournal!;
+    expect(first.signals).toHaveLength(0);
+    const [batch, cfg, frame] = record.mock.calls[0];
+    const closed = new WeakSet(batch.symbols.flatMap(s => s.todayBars));
+    const received = { ...frame, closed };
+    const ready = { ...batch, entryDataReady: true };
+    db.journal.record({ ...ready, mode: 'REPLAY' }, cfg, received);
+    db.journal.record({ ...ready, tradeDate: '2026-11-23' }, cfg, received);
+    db.journal.record({ ...ready, globalStale: true }, cfg, received);
+    db.journal.record(ready, cfg, { ...received, quotes: new Map([...frame.quotes].map(
+      ([sym, q]) => [sym, { ...q, tradeDate: '2026-11-23' }])) });
+    expect(db.journal.snapshot(first.tradeDate).signals).toHaveLength(0);
+    expect(db.journal.snapshot('2026-11-23').summaries).toHaveLength(0);
+    db.close();
+  });
+
+  it.each(['588000.SH', '603986.SH'])('%s 主笔和静默笔按独立身份中止，重复操作、旧请求、同根重开均无效', async symbol => {
+    const db = new AppDatabase(':memory:');
+    const { tick, scheduler } = journalFixture(db, true);
+    await tick();
+    const state = await tick(60_000);
+    const entry = state.intradayBook!.trades.find(t => t.entry.symbol === symbol)!.entry;
+    const req = { entryId: entry.id, entryAt: entry.createdAt, symbol, reason: '测试中止' };
+    const before = db.getFusionPositions().find(p => p.symbol === symbol)!;
+    const [a, b] = state.liveStrategyJournal!.positions.filter(p => p.symbol === symbol);
+    const reset = { runId: a.runId, positionId: a.positionId, reason: req.reason };
+    expect(scheduler.resetStrategyPosition({ ...reset, runId: b.runId }, false).ok).toBe(false);
+    expect(scheduler.resetStrategyPosition({ ...req, entryId: -1 }, true).ok).toBe(false);
+    expect(scheduler.resetStrategyPosition({ ...req, entryAt: req.entryAt - 1 }, true).ok).toBe(false);
+    expect(scheduler.resetStrategyPosition(reset, false).ok).toBe(true);
+    expect(scheduler.resetStrategyPosition(reset, false).ok).toBe(false);
+    expect(db.getFusionPositions().find(p => p.symbol === symbol)).toEqual(before);
+    expect(scheduler.resetStrategyPosition(req, true).ok).toBe(true);
+    expect(scheduler.resetStrategyPosition(req, true).ok).toBe(false);
+    expect(scheduler.getLatestState()!.intradayBook!.trades.find(t => t.entry.id === entry.id)?.canceled).toBe(true);
+    const next = await tick(3000);
+    expect(next.fusion!.symbolStates[symbol].inPosition).toBe(false);
+    expect(db.getFusionPositions().find(p => p.symbol === symbol)).toMatchObject({
+      status: 'CLOSED', availShares: before.availShares, frozenShares: before.frozenShares,
+      entriesTodayCount: before.entriesTodayCount, settlementDate: before.settlementDate,
+    });
+    expect(next.liveStrategyJournal!.signals).toHaveLength(4);
+    expect(next.liveStrategyJournal!.positions.find(p => p.positionId === a.positionId))
+      .toMatchObject({ status: 'RESET', reason: req.reason, endPrice: null });
+    expect(next.liveStrategyJournal!.positions.find(p => p.positionId === b.positionId)?.status).toBe('OPEN');
+    expect(next.intradayBook!.signals).toHaveLength(2);
+    const after = await tick(3000, .97);
+    expect(after.liveStrategyJournal!.positions.find(p => p.positionId === b.positionId)?.status).toBe('CLOSED');
+    expect(scheduler.resetStrategyPosition({ ...reset, runId: b.runId, positionId: b.positionId }, false).ok).toBe(false);
+    expect(after.intradayBook!.signals.filter(s => s.symbol === symbol)).toHaveLength(1);
+    db.close();
+  });
+
+  it('改价、存储与内存不一致、写入异常时主笔不变', async () => {
+    const db = new AppDatabase(':memory:');
+    const { scheduler, tick } = journalFixture(db, true);
+    await tick();
+    const state = await tick(60_000);
+    const entry = state.intradayBook!.trades[0].entry;
+    const symbol = entry.symbol;
+    const req = { entryId: entry.id, entryAt: entry.createdAt, symbol, reason: '测试' };
+    const before = db.getFusionPositions().find(p => p.symbol === symbol)!;
+    db.upsertFusionPosition({ ...before, entryPrice: 42 });
+    expect(scheduler.resetStrategyPosition(req, true).ok).toBe(false);
+    db.upsertFusionPosition(before);
+    vi.spyOn(db, 'recordFusionReview').mockReturnValueOnce(false);
+    expect(() => scheduler.resetStrategyPosition(req, true)).toThrow();
+    expect(db.getFusionPositions().find(p => p.symbol === symbol)).toEqual(before);
+    expect((await tick(3000)).fusion!.symbolStates[symbol].inPosition).toBe(true);
+    db.saveManualFusionPosition(symbol, before, entry.createdAt + 1);
+    expect(scheduler.resetStrategyPosition(req, true).ok).toBe(false);
+    db.close();
+  });
+
+  it('跨日主笔在重启后按原始事件中止，保留当天中止信息且不产生卖出', async () => {
+    const db = new AppDatabase(':memory:');
+    const first = journalFixture(db, true);
+    await first.tick();
+    const entered = await first.tick(60_000);
+    const entry = entered.intradayBook!.trades.find(t => t.entry.symbol === '603986.SH')!.entry;
+    const { tick, scheduler } = journalFixture(db, true, '2026-11-25');
+    await tick();
+    const req = { entryId: entry.id, entryAt: entry.createdAt, symbol: entry.symbol, reason: '跨日中止' };
+    expect(scheduler.resetStrategyPosition(req, true).ok).toBe(true);
+    const book = scheduler.getLatestState()!.intradayBook!;
+    expect(book.signals).toEqual([]);
+    expect(book.trades.find(t => t.entry.id === entry.id)).toMatchObject({
+      canceled: true, resetReason: req.reason, resetAt: shanghaiToTimestampMs('2026-11-25', 9, 59, 15),
+    });
+    expect(scheduler.getLatestState()!.liveStrategyJournal!.positions).toHaveLength(4);
+    db.close();
+  });
+
+  it('单个策略抛错只留自己的跳过记录，不影响同标的另一策略与主提醒', async () => {
+    const db = new AppDatabase(':memory:');
+    const { tick } = journalFixture(db, true);
+    await tick();
+    const original = FusionStrategyEngine.prototype.evaluate;
+    const spy = vi.spyOn(FusionStrategyEngine.prototype, 'evaluate').mockImplementation(function (
+      this: FusionStrategyEngine, batch
+    ) {
+      if (batch.symbols.length === 1 && this.getConfig().stockStrategy === 'stock-trail')
+        throw new Error('private data');
+      return original.call(this, batch);
+    });
+    try {
+      const state = await tick(60_000);
+      expect(state.intradayBook?.signals).toHaveLength(2);
+      expect(state.liveStrategyJournal?.signals.map(s => s.strategy).sort()).toEqual(['A', 'D', 'stock']);
+      expect(state.liveStrategyJournal?.summaries.find(s => s.strategy === 'stock-trail')?.reason).toBe('策略计算异常');
+      expect(state.liveStrategyJournal?.warnings.join()).toContain('A+#4249');
+      expect(state.liveStrategyJournal?.warnings.join()).not.toContain('private data');
+      spy.mockRestore();
+      expect((await tick()).liveStrategyJournal?.signals).toHaveLength(3);
+      expect((await tick(3000)).liveStrategyJournal?.warnings.join()).toContain('跳过 1 帧');
+    } finally {
+      spy.mockRestore();
+      db.close();
+    }
+  });
+
+  it('次日重置不覆盖昨天仍未平的持仓或向过去透露中止原因', async () => {
+    const db = new AppDatabase(':memory:');
+    const { tick } = journalFixture(db);
+    await tick();
+    const before = (await tick(60_000)).liveStrategyJournal!;
+    const { runId, positionId } = before.positions[0];
+    const at = shanghaiToTimestampMs('2026-11-25', 10, 30);
+    expect(db.journal.reset({ runId, positionId, reason: '次日操作' }, at).ok).toBe(true);
+    expect(db.journal.snapshot(before.tradeDate).positions).toEqual(before.positions);
+    expect(db.journal.snapshot('2026-11-25').positions.find(p => p.positionId === positionId))
+      .toMatchObject({ status: 'RESET', reason: '次日操作' });
+    db.close();
+  });
+
+  it.each([[11, 30, 119], [15, 0, 239], [13, 0, 119]])(
+    '%i:%i 按真实闭合分钟校验原始主笔，拒绝相邻分钟', async (h, m, closed) => {
+      const db = new AppDatabase(':memory:');
+      const { tick } = journalFixture(db, true);
+      await tick();
+      const { entry } = (await tick(60_000)).intradayBook!.trades[0];
+      const row = db.getFusionPositions().find(p => p.symbol === entry.symbol)!;
+      const at = shanghaiToTimestampMs(entry.tradeDate, h, m);
+      const event = { ...entry, createdAt: at, minuteIndex: h === 13 ? 120 : closed, ruleKey: entry.ruleKey + ':EDGE' };
+      const entryId = db.insertAlertEvent(event);
+      const req = { entryId, entryAt: at, symbol: row.symbol, reason: '时钟边界' };
+      const wrong = { ...row, entryMinuteIndex: closed - 1, updatedAt: at };
+      db.upsertFusionPosition(wrong);
+      expect(db.resetMainPosition(req, wrong, at).ok).toBe(false);
+      const valid = { ...wrong, entryMinuteIndex: closed, lastEvalMinuteIndex: closed };
+      db.upsertFusionPosition(valid);
+      expect(db.resetMainPosition(req, valid, at).ok).toBe(true);
+      db.close();
+    });
+
+  it('真实 SQLite 回滚、重启、隔夜续管，旧信号与持仓不随行情清理', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'journal-'));
+    const path = join(dir, 'isolated.db');
+    let db = new AppDatabase(path);
+    const audit = new DatabaseSync(path);
+    try {
+      const first = journalFixture(db, true);
+      await first.tick();
+      audit.exec(`CREATE TRIGGER fail_journal BEFORE INSERT ON journal_events WHEN NEW.kind='OPEN'
+        BEGIN SELECT RAISE(ABORT,'test'); END`);
+      const failed = await first.tick(60_000);
+      expect(failed.liveStrategyJournal?.warnings.length).toBeGreaterThan(0);
+      expect(failed.liveStrategyJournal?.signals).toHaveLength(0);
+      expect(failed.intradayBook?.signals).toHaveLength(2);
+      const second = await first.tick(1000);
+      expect(second.liveStrategyJournal?.warnings.join()).toContain('2 帧');
+      audit.exec('DROP TRIGGER fail_journal');
+      // 恢复时同一个报价仍在接口中，不能把已失败的帧再跑一次。
+      const retry = (await first.tick()).liveStrategyJournal!;
+      expect(retry.signals).toHaveLength(0);
+      expect(retry.warnings.join()).toContain('10:00:15–10:00:16，2 帧写入失败');
+      expect(audit.prepare("SELECT count(*) AS n FROM journal_events WHERE run='storage' AND kind='SKIP'").get()?.n).toBe(1);
+      const saved = (await first.tick(3000)).liveStrategyJournal!;
+      expect(saved.positions).toHaveLength(4);
+      const a = saved.positions.find(p => p.strategy === 'A')!;
+      const req = { runId: a.runId, positionId: a.positionId, reason: '测试' };
+      audit.exec(`CREATE TRIGGER fail_reset BEFORE UPDATE ON journal_runs BEGIN SELECT RAISE(ABORT,'test'); END`);
+      expect(() => db.journal.reset(req, a.entryAt)).toThrow();
+      expect(audit.prepare("SELECT count(*) AS n FROM journal_events WHERE kind='RESET'").get()?.n).toBe(0);
+      audit.exec('DROP TRIGGER fail_reset');
+      expect(db.journal.reset(req, a.entryAt).ok).toBe(true);
+      const readRow = () => JSON.parse(String(audit.prepare('SELECT state FROM journal_runs WHERE id=?').get(a.runId)?.state)).row;
+      expect(readRow()).toMatchObject({ frozenShares: 1, availShares: 1, entriesTodayCount: 1 });
+      db.close();
+      db = new AppDatabase(path);
+      expect(db.journal.snapshot(saved.tradeDate).warnings.join()).toContain('2 帧写入失败');
+      const restart = journalFixture(db);
+      const restored = (await restart.tick(64_000)).liveStrategyJournal!;
+      expect(restored.signals).toEqual(saved.signals);
+      expect(restored.positions.filter(p => p.status === 'OPEN')).toHaveLength(3);
+      db.close();
+      db = new AppDatabase(path);
+      const next = journalFixture(db, false, '2026-11-25');
+      const carried = (await next.tick()).liveStrategyJournal!;
+      expect(carried.positions).toHaveLength(3);
+      expect(carried.positions.every(p => !!p.stopLossPrice && saved.positions.some(old =>
+        old.positionId === p.positionId && old.runId === p.runId))).toBe(true);
+      expect(carried.signals).toHaveLength(0);
+      expect(readRow().frozenShares).toBe(0);
+      const blocked = (await next.tick(3000, .9)).liveStrategyJournal!;
+      expect(blocked.positions.some(p => p.blocked)).toBe(true);
+      const closed = (await next.tick(3000, .97)).liveStrategyJournal!;
+      expect(closed.positions.every(p => p.status === 'CLOSED')).toBe(true);
+      const past = db.journal.snapshot(saved.tradeDate);
+      expect(past.positions.filter(p => p.status === 'OPEN')).toHaveLength(3);
+      expect(past.positions.every(p => !p.blocked && p.endPrice === null)).toBe(true);
+      expect(past.summaries).toEqual([]);
+      expect(db.journal.snapshot('2026-11-23')).toMatchObject({ signals: [], positions: [], summaries: [] });
+      expect(closed.signals.filter(s => !s.fusionMeta.limitBlocked)).toHaveLength(3);
+      db.pruneOlderThanTradingDays(1, '2026-11-25');
+      expect(db.journal.snapshot(saved.tradeDate).signals).toEqual(saved.signals);
+    } finally {
+      audit.close();
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

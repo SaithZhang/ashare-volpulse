@@ -100,6 +100,24 @@ describe('Main IPC domain registration', () => {
     expect([...handlers.keys()].sort()).toEqual([...expectedChannels].sort());
   });
 
+  it('逐笔中止 IPC 隔离回放、主笔与静默笔，持久化失败不泄漏底层错误', () => {
+    const runtime = createMockRuntime();
+    const resetStrategyPosition = vi.fn(() => { throw new Error('private path'); });
+    runtime.scheduler = { resetStrategyPosition } as unknown as MainRuntimeContainer['scheduler'];
+    const { handlers } = createMockIpcHarness(runtime);
+    for (const channel of [IPC_CHANNELS.RESET_STRATEGY_POSITION, IPC_CHANNELS.RESET_MAIN_STRATEGY_POSITION]) {
+      const handler = handlers.get(channel)!;
+      const request = { reason: '测试' };
+      runtime.replayEngine = {} as MainRuntimeContainer['replayEngine'];
+      expect(handler({}, request)).toMatchObject({ ok: false });
+      expect(resetStrategyPosition).not.toHaveBeenCalled();
+      runtime.replayEngine = null;
+      expect(handler({}, request)).toEqual({ ok: false, message: '中止未保存，请核对本地存储后刷新' });
+      expect(resetStrategyPosition).toHaveBeenCalledWith(request, channel === IPC_CHANNELS.RESET_MAIN_STRATEGY_POSITION);
+      resetStrategyPosition.mockClear();
+    }
+  });
+
   it('keeps src/main/index.ts free of direct ipcMain.handle calls', () => {
     const mainIndexSource = fs.readFileSync(
       path.resolve(__dirname, '../../src/main/index.ts'),

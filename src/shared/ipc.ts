@@ -1,3 +1,6 @@
+import type {
+  ResetMainStrategyPositionRequest, ResetStrategyPositionRequest, ResetStrategyPositionResult,
+} from './liveStrategyJournal';
 import type { ReplaySpeedMultiplier } from './constants';
 import type {
   LivePluginBadgesPayload,
@@ -75,6 +78,8 @@ export const IPC_CHANNELS = {
   FUSION_GET_POSITIONS: 'fusion:get-positions',
   FUSION_OBSERVE: 'fusion:observe',
   FUSION_COMPARE: 'fusion:compare',
+  RESET_MAIN_STRATEGY_POSITION: 'fusion:reset-main-strategy-position',
+  RESET_STRATEGY_POSITION: 'fusion:reset-strategy-position',
   FUSION_CLEAR_POSITION: 'fusion:clear-position',
   FUSION_RECORD_MANUAL_ENTRY: 'fusion:record-manual-entry',
   FUSION_SIMULATE_ALERT: 'fusion:simulate-alert',
@@ -202,6 +207,8 @@ export interface PreloadApi {
   simulateAlert(direction: AlertDirection, symbol?: string): Promise<AlertDispatchPayload>;
   getFusionPositions(): Promise<FusionPositionRow[]>;
   observeFusion(choice: ObservationStrategy): Promise<(ReplayStrategyState & { tradeDate: string; step: number }) | null>;
+  resetMainStrategyPosition(request: ResetMainStrategyPositionRequest): Promise<ResetStrategyPositionResult>;
+  resetStrategyPosition(request: ResetStrategyPositionRequest): Promise<ResetStrategyPositionResult>;
   compareStrategies(scope: 'live' | 'replay', choices: ComparisonChoice[]): Promise<StrategyComparison | null>;
   clearFusionPosition(symbol: string): Promise<FusionPositionRow[]>;
   recordManualFusionEntry(

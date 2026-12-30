@@ -67,6 +67,7 @@ import type {
   SymbolEnergySnapshot,
   WatchlistItemRow,
 } from '../../shared/types';
+import { closedMinuteAt } from '../storage/liveStrategyJournal';
 import type { AppDatabase } from '../storage/database';
 import {
   parseWatchlistAlertOverride,
@@ -109,6 +110,8 @@ export interface DashboardStateBuilderOptions {
 }
 
 export interface DashboardBuildContext {
+  /** 只有实际轮询链传入，回放和独立看板构建不得生成前向记录。 */
+  journalFrame?: import('../storage/liveStrategyJournal').ReceivedFrame;
   mode: CollectorMode;
   phase: MarketPhase;
   nowMs: number;
@@ -149,6 +152,8 @@ export class DashboardStateBuilder {
 
   private readonly alertEngine: AlertEngine;
   private readonly thresholdAlertEngine = new ThresholdAlertEngine();
+  // 网络请求在途时可能收到中止。提交前启动的那轮不得重新开仓。
+  private readonly resetTimes = new Map<string, number>();
   private readonly fusionEngine: FusionStrategyEngine;
   private hydratedTradeDate: string | null = null;
   private baselineMode: BaselineMode;
@@ -213,6 +218,16 @@ export class DashboardStateBuilder {
 
   updateFusionStrategy(next: Partial<FusionStrategyConfig> | null | undefined): void {
     this.fusionEngine.updateConfig(next);
+  }
+
+  resetMainPosition(req: import('../../shared/liveStrategyJournal').ResetMainStrategyPositionRequest, at: number) {
+    const current = this.fusionEngine.getPositions().find(p => p.symbol === req?.symbol);
+    const { row, ok, message } = this.db.resetMainPosition(req, current, at);
+    if (row) {
+      this.fusionEngine.applyCommittedReset(row);
+      this.resetTimes.set(row.symbol, at);
+    }
+    return { ok, message };
   }
 
   clearFusionPosition(symbol: string, nowMs: number): FusionPositionRow {
@@ -481,16 +496,14 @@ export class DashboardStateBuilder {
     const fusionEnabled = fusionConfig.enabled && this.alertEngine.getGlobalConfig().enabled;
     const continuous = ctx.mode === 'LIVE' && currentMinuteIndex !== null;
     // 分时回补有时会带回本分钟的暂估值。信号只能用已收盘的分钟，快照必须已推进到当前分钟。
-    const lastClosedIndex = continuous
-      ? currentMinuteIndex - (currentElapsedSec === 60 ? 0 : 1)
-      : null;
+    const lastClosedIndex = continuous ? closedMinuteAt(ctx.nowMs) : null;
     const isCurrent = (snap: QuoteSnapshot | null | undefined): snap is QuoteSnapshot =>
       continuous && !!snap && snap.tradeDate === ctx.displayTradeDate &&
       timestampToMinuteIndex(snap.timestampMs) === currentMinuteIndex;
     const csi1000Snap = this.store.latestSnapshots.get('000852.SH');
     const sse50Snap = this.store.latestSnapshots.get('000016.SH');
     const marketProfile = this.getPredictionProfile(MARKET_TOTAL_SYMBOL, ctx.displayTradeDate);
-    const marketBaseline5d = fusionEnabled
+    const marketBaseline5d = fusionConfig.enabled
       ? this.getMultiDayBaseline?.(MARKET_TOTAL_SYMBOL, ctx.displayTradeDate)
       : null;
     const lastClosedMarketBar = marketTotal.todaySeries.find((b) => b.minuteIndex === lastClosedIndex);
@@ -525,7 +538,7 @@ export class DashboardStateBuilder {
     }
     // 网络请求期间可能切换策略。仅刷新本轮已有标的的做 T 配置，避免将新增自选混入在途行情。
     const latest = new Map((ctx.fusionWatchlistItems ?? ctx.watchlistItems).map((w) => [w.symbol, w]));
-    const fusionSymbols: FusionSymbolEvaluationInput[] = (fusionEnabled ? watchlist : []).map((symbolState) => {
+    const fusionSymbols: FusionSymbolEvaluationInput[] = (fusionConfig.enabled ? watchlist : []).map((symbolState) => {
       const cfgItem = latest.get(symbolState.symbol.toUpperCase());
       const snap = symbolState.quote;
       const enabled = cfgItem ? parseWatchlistFusionEnabled(cfgItem) : false;
@@ -539,7 +552,7 @@ export class DashboardStateBuilder {
         : symbolState.todaySeries.filter((b) => b.minuteIndex <= lastClosedIndex);
       const barsAligned = lastClosedIndex === null || lastClosedIndex < 0 ||
         bars.at(-1)?.minuteIndex === lastClosedIndex;
-      if (enabled && continuous && (!snapshotValid || !barsAligned)) {
+      if (fusionEnabled && enabled && continuous && (!snapshotValid || !barsAligned)) {
         degradedReasons.push(`FUSION_NOT_ALIGNED_${symbolState.symbol}`);
       }
 
@@ -547,7 +560,8 @@ export class DashboardStateBuilder {
         symbol: symbolState.symbol,
         name: symbolState.name,
         etfStrategy,
-        entryAfterSwitchReady: !since || closedAt > since,
+        entryAfterSwitchReady: (!since || closedAt > since) &&
+          closedAt > (this.resetTimes.get(symbolState.symbol) ?? -1),
         enabled,
         snapshotValid,
         price: snap?.price ?? null,
@@ -561,7 +575,7 @@ export class DashboardStateBuilder {
 
     const captureReview = continuous && fusionEnabled && !this.isStopped() &&
       (ctx.phase === 'MORNING_SESSION' || ctx.phase === 'AFTERNOON_SESSION');
-    const fusionResult = this.fusionEngine.evaluate({
+    const batch = {
       captureReview,
       mode: ctx.mode,
       phase: ctx.phase,
@@ -570,8 +584,9 @@ export class DashboardStateBuilder {
       globalStale: stale,
       entryDataReady,
       marketContext,
-      symbols: fusionSymbols,
-    });
+      symbols: fusionEnabled ? fusionSymbols : [],
+    };
+    const fusionResult = this.fusionEngine.evaluate(batch);
 
     if (!this.isStopped()) {
       for (const row of fusionResult.changedPositions) {
@@ -667,7 +682,33 @@ export class DashboardStateBuilder {
       customProviderDisplayName: this.customProviderDisplayName,
     };
 
+    let liveStrategyJournal: MarketDashboardState['liveStrategyJournal'];
+    if (ctx.journalFrame && ctx.displayTradeDate && !this.isStopped()) {
+      const tradeDate = ctx.displayTradeDate;
+      try {
+        const journal = this.db.journal;
+        if (continuous) {
+          try {
+            const frame = ctx.journalFrame;
+            const marketReceived = MARKET_TOTAL_COMPONENTS.every(sym => {
+              const bar = this.store.todayBars.get(sym)?.find(b => b.minuteIndex === lastClosedIndex);
+              return isCurrent(frame.quotes.get(sym)) && !!bar && frame.closed.has(bar);
+            }) && (!fusionConfig.rl2 || ['000852.SH', '000016.SH'].every(sym => isCurrent(frame.quotes.get(sym))));
+            journal.record({ ...batch, symbols: fusionSymbols, entryDataReady: entryDataReady && marketReceived },
+              fusionConfig, frame);
+          } catch {
+            liveStrategyJournal = journal.snapshot(tradeDate);
+            liveStrategyJournal.warnings.push('静默记录写入失败，本轮未保存，显示上次恢复点');
+          }
+        }
+        liveStrategyJournal ??= journal.snapshot(tradeDate);
+      } catch {
+        liveStrategyJournal = { tradeDate, summaries: [], signals: [], positions: [], warnings: ['静默账本不可用'] };
+      }
+    }
+
     return {
+      liveStrategyJournal,
       status,
       marketTotal,
       indices,

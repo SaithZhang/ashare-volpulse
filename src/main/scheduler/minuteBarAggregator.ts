@@ -34,6 +34,9 @@ export class MinuteBarAggregator {
   private readonly persistence: MinuteBarPersistenceSink;
   private readonly isStopped: () => boolean;
   private readonly onDirtyTradeDate?: (tradeDate: string) => void;
+  // 仅原始聚合对象有来源凭证。SQLite 重载、回补替换的同分钟对象不能触发静默开仓。
+  readonly receivedBars = new WeakSet<object>();
+  private readonly receivedPending = new WeakSet<object>();
   private readonly pendingBars = new Map<string, PendingMinuteBar>();
   private customCybScopeGroup: CybScopeGroup;
 
@@ -129,6 +132,10 @@ export class MinuteBarAggregator {
         cumTurnover: snap.turnover,
         source: snap.source,
       };
+      if (getShanghaiParts(snap.timestampMs).dateStr === displayTradeDate &&
+          resolveSnapshotMinute(nowMs)?.minuteIndex === minuteIndex) {
+        this.receivedPending.add(nextPending);
+      }
       this.pendingBars.set(symbol, nextPending);
 
       // 11:30 或 15:00 闭合点立即落盘
@@ -174,6 +181,7 @@ export class MinuteBarAggregator {
     };
 
     this.persistence.upsertIntradayBars([bar]);
+    if (this.receivedPending.has(pending)) this.receivedBars.add(bar);
     this.onDirtyTradeDate?.(displayTradeDate);
 
     const idx = existing.findIndex((b) => b.minuteIndex === bar.minuteIndex);
