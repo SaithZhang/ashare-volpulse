@@ -2,9 +2,10 @@ import { useRef, useState } from 'react';
 import { getShanghaiParts, minuteIndexToLabel } from '../../../core/tradingClock';
 import { isExchangeFundSymbol } from '../../../shared/constants';
 import type { defaultSizes } from '../../../shared/intradayTrades';
-import type { JournalIdentity, ResetMainStrategyPositionRequest, ResetStrategyPositionRequest } from '../../../shared/liveStrategyJournal';
+import type { JournalIdentity, JournalPosition, ResetMainStrategyPositionRequest, ResetStrategyPositionRequest } from '../../../shared/liveStrategyJournal';
 import type { MarketDashboardState, ReplayFusionSignal } from '../../../shared/types';
 import { formatClockTime, formatPrice, formatReplaySignal, getSignedToneClass } from '../utils/format';
+import { JournalManager } from './JournalManager';
 import '../styles/liveJournal.css';
 
 type Target = Omit<ResetStrategyPositionRequest, 'reason'> | Omit<ResetMainStrategyPositionRequest, 'reason'>;
@@ -72,15 +73,24 @@ export function claimReset(rows: OpenRow[], target: Target, confirmation: string
   return true;
 }
 
-function markFor(market: MarketDashboardState, symbol: string) {
+function markFor(market: MarketDashboardState, symbol: string, lane: string) {
   const { tradeDate, mode, phase, stale, lastUpdatedAt } = market.status;
   const item = market.watchlist.find(w => w.symbol === symbol);
   if (!item || stale || item.degradedReason === 'MISSING_OR_STALE_SNAPSHOT') return null;
   const q = item.quote;
   if (mode === 'LIVE') {
     if (!q || q.tradeDate !== tradeDate) return null;
+    const journal = market.liveStrategyJournal;
+    if (!lane.startsWith('main:') && journal?.catalog) {
+      const summary = journal.summaries.find(s => laneId(s) === lane);
+      if (journal.readOnly || !summary || summary.quoteAt !== q.timestampMs ||
+          summary.observedAt < q.timestampMs || summary.observedAt - q.timestampMs > 60000) return null;
+      const version = journal.catalog.find(v => v.strategyId === summary.strategy && v.version === summary.version);
+      if (version?.openCount === 1 && version.score.floating === null) return null;
+    }
     if (!q.timestampMs || !Number.isFinite(q.price) || !(q.price > 0 && q.volumeShares > 0) ||
-        (lastUpdatedAt && lastUpdatedAt - q.timestampMs > 60000)) return null;
+        !lastUpdatedAt || Math.floor(lastUpdatedAt / 60000) !== Math.floor(q.timestampMs / 60000) ||
+        getShanghaiParts(q.timestampMs).dateStr !== tradeDate) return null;
     return { price: q.price, time: formatClockTime(q.timestampMs) };
   }
   const bar = item.todaySeries.at(-1);
@@ -102,7 +112,7 @@ function LaneSummary({ market, lane, symbol, sizes }: {
   market: MarketDashboardState; lane: string; symbol: string; sizes: typeof defaultSizes;
 }) {
   const qty = isExchangeFundSymbol(symbol) ? sizes.etf : sizes.stock;
-  const mark = markFor(market, symbol)?.price ?? null;
+  const mark = markFor(market, symbol, lane)?.price ?? null;
   const closed: (number | null)[] = [];
   const open: (number | null)[] = [];
   let resets = 0;
@@ -162,7 +172,14 @@ function SignalChart({ market, symbol, signals }: {
 }
 
 export function LiveJournalPanel({ market, sizes }: { market: MarketDashboardState | null; sizes: typeof defaultSizes }) {
-  const [focus, setFocus] = useState('');
+  const [focus, selectLane] = useState('');
+  const [picked, pick] = useState<JournalPosition>();
+  const tools = useRef<HTMLDivElement>(null);
+  const openList = useRef<HTMLDivElement>(null);
+  function setFocus(lane: string) {
+    selectLane(lane);
+    pick(undefined);
+  }
   const [confirm, setConfirm] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -182,13 +199,24 @@ export function LiveJournalPanel({ market, sizes }: { market: MarketDashboardSta
   }
   const selected = lanes.has(focus) ? focus : rows[0]?.lane ?? lanes.keys().next().value;
   const active = selected ? lanes.get(selected) : undefined;
+  const choices = [...lanes].filter(([, l]) => l.symbol === active?.symbol);
+  const position = picked && laneId(picked) === selected ? j?.positions.find(p =>
+    laneId(p) === selected && p.positionId === picked.positionId) : undefined;
+  function locate(record: JournalIdentity, p?: JournalPosition) {
+    setConfirm('');
+    selectLane(laneId(record));
+    pick(p);
+    const row = p && Array.from(openList.current?.querySelectorAll<HTMLElement>('[data-position]') ?? [])
+      .find(el => el.dataset.position === JSON.stringify([p.runId, p.positionId]));
+    (row ?? tools.current)?.scrollIntoView({ block: 'center' });
+  }
   const summary = j?.summaries.find(s => laneId(s) === selected);
   const signals = (selected?.startsWith('main:') ?
-    book?.signals.filter(s => mainLane(s) === selected) : j?.signals.filter(s => laneId(s) === selected))
+    book?.signals.filter(s => mainLane(s) === selected) : j?.signals.filter(s => laneId(s) === selected && (!position || s.positionId === position.positionId)))
     ?.filter(s => s.tradeDate === date).sort((a, b) => a.createdAt - b.createdAt) ?? [];
   const pending = rows.find(r => r.target && JSON.stringify(r.target) === confirm);
   async function reset(target: Target) {
-    if (busy || !claimReset(rows, target, confirm, sent.current)) return;
+    if (j?.readOnly || busy || !claimReset(rows, target, confirm, sent.current)) return;
     setBusy(true);
     setConfirm('');
     const reason = '盘中策略逐笔手动重置';
@@ -210,15 +238,16 @@ export function LiveJournalPanel({ market, sizes }: { market: MarketDashboardSta
     {!j && <small>未收到当日并行观察记录，不用回算补齐。</small>}
     {[...book?.gaps ?? [], ...j?.warnings ?? []].map((w, i) => <div className="tone-warn" key={i}>{w}</div>)}
     {!rows.length && <p>现有记录中暂无未平仓笔。</p>}
-    <div className="journal-open">
+    <div className="journal-open" ref={openList}>
       {rows.map(r => {
         const main = r.lane.startsWith('main:');
-        const mark = markFor(market, r.symbol);
+        const mark = markFor(market, r.symbol, r.lane);
         const etf = isExchangeFundSymbol(r.symbol);
         const qty = etf ? sizes.etf : sizes.stock;
         const gross = amount(r.price, mark?.price ?? null, r.reverse, qty);
         const id = JSON.stringify(r.target);
-        return <div className="journal-row" key={id ?? r.lane + r.at}>
+        return <div className="journal-row" data-position={r.target && 'runId' in r.target ?
+            JSON.stringify([r.target.runId, r.target.positionId]) : undefined} key={id ?? r.lane + r.at}>
           <button className="journal-pick" aria-pressed={selected === r.lane} onClick={() => setFocus(r.lane)}>
             <span><b>{r.name}</b><small>{r.symbol.slice(0, 6)} · {main ? '主提醒' : '并行观察'}</small></span>
             <span>{r.strategy}<small>{r.reverse ? '反T · 待买回 B' : '正T · 待卖出 S'}{r.blocked && ' · 封板顺延'}</small></span>
@@ -228,12 +257,12 @@ export function LiveJournalPanel({ market, sizes }: { market: MarketDashboardSta
             <span>{money(gross)}
               <small>{qty}{etf ? '份' : '股'} · 保护 {formatPrice(r.protection, r.symbol)}</small></span>
           </button>
-          {r.target ? <button className="btn btn-sm" disabled={busy || sent.current.has(id)}
+          {r.target ? <button className="btn btn-sm" disabled={j?.readOnly || busy || sent.current.has(id)}
             onClick={() => { setConfirm(id); setNotice(''); }}>重置</button> : <small>自选股管理</small>}
         </div>;
       })}
     </div>
-    {pending?.target && <div className="journal-confirm" role="alert">
+    {!j?.readOnly && pending?.target && <div className="journal-confirm" role="alert">
       确认重置{'entryId' in pending.target ? '主提醒' : '并行观察'} · {pending.name} {pending.symbol} · {pending.strategy} · {getShanghaiParts(pending.at).dateStr} {formatClockTime(pending.at)}
      　{pending.reverse ? 'S' : 'B'} {formatPrice(pending.price, pending.symbol)}？
       {'entryId' in pending.target ? '仅中止此笔主提醒跟踪，不影响并行观察。' : '仅中止此笔并行观察，不影响主提醒和其他策略。'}
@@ -243,34 +272,42 @@ export function LiveJournalPanel({ market, sizes }: { market: MarketDashboardSta
     </div>}
     <div role="status">{confirm && !pending ? '该笔已变化，重置已失效。' : busy ? '正在重置…' : notice}</div>
     {active && <>
-      <div className="journal-tools">
+      <div className="journal-tools" ref={tools}>
         <strong>盘中 B/S</strong>
         <select className="text-input" aria-label="记录标的" value={active.symbol}
           onChange={e => setFocus([...lanes].find(([, l]) => l.symbol === e.target.value)![0])}>
           {[...new Map([...lanes.values()].map(l => [l.symbol, l.name]))].map(([symbol, name]) =>
             <option key={symbol} value={symbol}>{name} {symbol}</option>)}
         </select>
-        {[...lanes].filter(([, l]) => l.symbol === active.symbol).map(([key, l]) =>
+        {choices.length > 4 ? <select className="text-input" aria-label="记录策略与版本" value={selected}
+          onChange={e => setFocus(e.target.value)}>
+          {choices.map(([key, l]) => <option key={key} value={key}>{l.label}</option>)}
+        </select> : choices.map(([key, l]) =>
           <button className={'seg-btn' + (selected === key ? ' active' : '')} aria-pressed={selected === key}
             key={key} onClick={() => setFocus(key)}>{l.label}</button>)}
       </div>
       {selected && <LaneSummary market={market} lane={selected} symbol={active.symbol} sizes={sizes}/>}
       {summary && <small>{stamp(summary.joinedAt)} 加入 · 最近检查 {stamp(summary.observedAt)} · 行情 {formatClockTime(summary.quoteAt)} ·
-        {{ ACTIVE: '观察中', SKIPPED: '跳过', PAUSED: '暂停' }[summary.status]} {summary.reason} · 缺口 {summary.gaps}</small>}
+        {j?.readOnly ? '历史只读' : j?.monitorEnabled == null ? '总开关未知' : !j.monitorEnabled ? '总开关已关' :
+          { ACTIVE: summary.quoteAt ? '上次检查有效' : '等待新报价', SKIPPED: '跳过', PAUSED: '暂停' }[summary.status]} {summary.reason} · 缺口 {summary.gaps}</small>}
+      {position && <div>仅看该笔 · {stamp(position.entryAt)} {position.side === 'REV' ? 'S' : 'B'} {formatPrice(position.entryPrice, position.symbol)}
+       　<button className="btn btn-sm" onClick={() => pick(undefined)}>查看该版当日全部 B/S</button></div>}
       <div className="journal-detail">
         <SignalChart market={market} symbol={active.symbol} signals={signals}/>
         <div>
-          {!signals.length && <small>该策略当日暂无 B/S 记录</small>}
+          {!signals.length && <small>{position ? '该笔当日暂无 B/S 记录' : '该策略当日暂无 B/S 记录'}</small>}
           {signals.map(s => {
             const label = formatReplaySignal(s);
             return <div key={s.id}>{label.time} <b style={{ color: label.color }}>{label.badge} {label.price}</b>
-             {'　'}{label.title} · {label.reason || '未记录原因'}</div>;
+             {'　'}{selected?.startsWith('main:') ? label.title :
+               (s.fusionMeta.tradeSide === 'REV' ? '反T' : '正T') + (s.fusionMeta.action === 'BUY' ? '买入' : '卖出')} · {label.reason || '未记录原因'}</div>;
           })}
-          {j?.positions.filter(p => laneId(p) === selected && p.status === 'RESET').map(p =>
+          {j?.positions.filter(p => laneId(p) === selected && p.status === 'RESET' && (!position || p.positionId === position.positionId)).map(p =>
             <div key={p.positionId}>{p.endAt && stamp(p.endAt)} 已重置 · 原开仓 {stamp(p.entryAt)} · {p.reason}</div>)}
         </div>
       </div>
     </>}
+    {j && <JournalManager key={date} journal={j} locate={locate}/>}
     <small>主提醒改价、手工登记或旧笔缺开仓标记请到「自选股」管理。下方静默观察与多策略对照中的模拟均为按需回算。</small>
   </section>;
 }

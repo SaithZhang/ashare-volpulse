@@ -18,3 +18,16 @@
   .journal-detail { grid-template-columns: 1fr; }
 }
 .journal-result { margin-top: 6px; padding: 5px 7px; background: #388bfd10; }
+.jm { margin-top: 6px; border-top: 1px solid var(--border-subtle); overflow-wrap: anywhere; }
+.jm summary { color: #79c0ff; cursor: pointer; padding: 5px 0; }
+.jm-head, .jm-records { background: #388bfd10; padding: 6px 8px; }
+.jm-grid { display: grid; grid-template-columns: minmax(0, 2fr) repeat(2,minmax(0,1fr)) 82px 82px 84px;
+  gap: 6px; text-align: right; align-items: center; padding: 5px; border-bottom: 1px solid var(--border-subtle); }
+.jm-columns { color: var(--text-secondary); }
+.jm-grid > :first-child { text-align: left; }
+.jm-name, .jm-position { font: inherit; color: inherit; background: none; border: none; cursor: pointer; overflow-wrap: anywhere; }
+.jm-name:hover, .jm-position:hover { background: #388bfd22; }
+.jm-grid [aria-checked=true]:enabled { color: #79c0ff; border-color: #388bfd88; }
+.jm-records { max-height: 38vh; overflow: auto; }
+.jm-run { border-top: 1px solid var(--border-subtle); padding: 5px 0; }
+.jm-position { display: grid; grid-template-columns: 2fr 1fr 1fr 1.2fr; width: 100%; text-align: left; padding: 5px; }

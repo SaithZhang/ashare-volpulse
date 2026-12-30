@@ -128,3 +128,67 @@ describe('盘中实录首屏', () => {
     expect(render(market)).toContain('未收到主提醒账本');
   });
 });
+
+describe('并行策略管理与前向成绩', () => {
+  function snapshot() {
+    const market = fixture();
+    const journal = market.liveStrategyJournal!;
+    journal.readOnly = false;
+    journal.catalog = ['1','2','3','Bull','Bear'].map((version, i) => ({
+      strategyId: 'mixed', version, displayName: '观察实验', source: '仅 588000',
+      scope: 'etf', enabled: i === 0, revision: 7, openCount: i === 1 ? 1 : 0,
+      status: i === 0 ? 'ENABLED' : i === 1 ? 'EXIT_ONLY' : i === 2 ? 'UNAVAILABLE' : 'DISABLED',
+      score: { closedCount: i === 0 ? 1 : 0, resetCount: 2, realized: i === 0 ? 35 : null,
+        floating: i === 1 ? -17 : null, gaps: null },
+    }));
+    journal.positions = journal.catalog.map(item => ({ ...journal.positions[0], strategy: item.strategyId,
+      runId: 'r' + item.version, version: item.version, displayName: item.displayName }));
+    return market;
+  }
+  it('主仓不参与版本金额，同 ID 多版本不合并，默认折叠，版本多时切换下拉', () => {
+    const html = render(snapshot());
+    expect(html).toContain('<details class="jm">');
+    expect(html).toContain('aria-label="记录策略与版本"');
+    const manager = html.slice(html.indexOf('<details'));
+    expect(manager.match(/role="switch"/g)).toHaveLength(5);
+    for (const s of ['+35.00','-17.00','仅 588000','只平不开','总开关未知','非成交','2 / —','vBull','vBear'])
+      expect(manager).toContain(s);
+    expect(manager).not.toContain('+15.00');
+    expect(manager).toMatch(/v3 允许新开" disabled/);
+  });
+  it('实时观察缺本轮报价时不沿用自选缓存伪造零浮盈', () => {
+    const market = fixture();
+    delete market.intradayBook;
+    market.status.mode = 'LIVE';
+    market.status.lastUpdatedAt = createdAt;
+    market.watchlist[0].quote = { tradeDate, price: 25.33, timestampMs: createdAt, volumeShares: 1000 } as NonNullable<typeof market.watchlist[number]['quote']>;
+    const j = market.liveStrategyJournal!;
+    j.readOnly = false;
+    j.monitorEnabled = true;
+    j.catalog = [];
+    j.summaries = [{ ...identity, joinedAt: createdAt, observedAt: createdAt, quoteAt: null, status: 'PAUSED',
+      reason: '标的已暂停', minuteIndex: 131, gaps: 1 }];
+    expect(render(market)).toContain('标的已暂停');
+    expect(render(market)).toContain('缺价或陈旧');
+    expect(render(market)).not.toContain('0.00 元');
+    j.summaries[0].quoteAt = createdAt;
+    j.summaries[0].status = 'ACTIVE';
+    expect(render(market)).toContain('0.00 元');
+    market.status.lastUpdatedAt += 57000;
+    expect(render(market)).not.toContain('0.00 元');
+  });
+
+  it('历史或无明确写权限时禁用所有版本开关，总开关闭合时不标正在追踪', () => {
+    const market = snapshot();
+    for (const flag of [true, undefined]) {
+      market.liveStrategyJournal!.readOnly = flag;
+      expect(render(market).match(/允许新开" disabled/g)).toHaveLength(5);
+    }
+    market.liveStrategyJournal!.readOnly = false;
+    market.fusion = { enabled: false, symbolStates: {} } as NonNullable<MarketDashboardState['fusion']>;
+    market.liveStrategyJournal!.monitorEnabled = true;
+    expect(render(market)).toContain('做 T 总开关已开');
+    market.liveStrategyJournal!.monitorEnabled = false;
+    expect(render(market)).toContain('已关，暂停开平仓');
+  });
+});
