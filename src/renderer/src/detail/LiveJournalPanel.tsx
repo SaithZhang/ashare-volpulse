@@ -14,7 +14,8 @@ type OpenRow = {
 };
 
 function strategyName(id: string) {
-  return id === 'stock-trail' ? 'A+#4249' : id === 'stock' ? 'A 原版' : 'ETF ' + id;
+  return id === 'stock-trail' ? 'A+#4249' : id === 'stock' ? 'A 原版' :
+    id === 'A' || id === 'D' ? 'ETF ' + id : id;
 }
 
 function mainName({ fusionMeta: m }: ReplayFusionSignal) {
@@ -28,7 +29,12 @@ function stamp(at: number) {
 }
 
 const laneId = (j: JournalIdentity) => JSON.stringify([j.symbol, j.runId]);
-const laneName = (j: JournalIdentity) => strategyName(j.strategy) + ' · v' + j.version;
+function displayName(j: JournalIdentity) {
+  return 'displayName' in j && typeof j.displayName === 'string' ? j.displayName.trim() : '';
+}
+function laneName(j: JournalIdentity) {
+  return (displayName(j) || strategyName(j.strategy)) + ' · v' + j.version;
+}
 const mainLane = (s: ReplayFusionSignal) => 'main:' + s.symbol + ':' + mainName(s);
 
 export function journalRows(market: MarketDashboardState): OpenRow[] {
@@ -125,8 +131,8 @@ function LaneSummary({ market, lane, symbol, sizes }: {
     return values.length ? sum : null;
   };
   return <div className="journal-result">当日模拟 · 跨日按整笔 · {qty}{isExchangeFundSymbol(symbol) ? '份' : '股'}
-   　已平 {closed.length} 笔 · 毛额 {money(total(closed))}
-   　未平 {open.length} 笔 · 浮动 {money(total(open))}　中止 {resets} 笔</div>;
+   {'　'}已平 {closed.length} 笔 · 毛额 {money(total(closed))}
+   {'　'}未平 {open.length} 笔 · 浮动 {money(total(open))}　中止 {resets} 笔</div>;
 }
 
 function SignalChart({ market, symbol, signals }: {
@@ -142,12 +148,12 @@ function SignalChart({ market, symbol, signals }: {
   const y = (price: number) => range ? 76 - (price - low) / range * 56 : 48;
   const path = bars.map((b, i) => (bars[i - 1]?.minuteIndex === b.minuteIndex - 1 ? 'L' : 'M') +
     x(b.minuteIndex) + ' ' + y(b.price)).join(' ');
-  return <svg viewBox="0 0 620 100" role="img" aria-label="当日分时与提示点">
+  return <svg viewBox="0 0 620 108" role="img" aria-label="当日分时与提示点">
     <path d={path} fill="none" stroke="#68b6ff" strokeWidth="1.4"/>
     {signals.map(s => {
       const label = formatReplaySignal(s);
       return <g key={s.id} fill={label.color} transform={`translate(${x(s.minuteIndex)} ${y(s.fusionMeta.triggerPrice)})`}>
-        <title>{label.time} {label.badge} {label.price} {label.reason}</title>
+        <title>{`${label.time} ${label.badge} ${label.price} ${label.reason}`}</title>
         <circle r="3"/><text y={label.badge === 'B' ? 14 : -6} textAnchor="middle">{label.badge}</text>
       </g>;
     })}
@@ -170,7 +176,8 @@ export function LiveJournalPanel({ market, sizes }: { market: MarketDashboardSta
   for (const s of [...book?.trades.map(t => t.entry) ?? [], ...book?.signals ?? []]) {
     lanes.set(mainLane(s), { symbol: s.symbol, name: s.name, label: '主提醒 ' + mainName(s) });
   }
-  for (const s of [...j?.summaries ?? [], ...j?.positions ?? [], ...j?.signals ?? []]) {
+  for (const s of [...j?.positions ?? [], ...j?.signals ?? [], ...j?.summaries ?? []]) {
+    if (lanes.has(laneId(s)) && !displayName(s)) continue;
     lanes.set(laneId(s), { symbol: s.symbol, name: s.name, label: '观察 ' + laneName(s) });
   }
   const selected = lanes.has(focus) ? focus : rows[0]?.lane ?? lanes.keys().next().value;
@@ -257,7 +264,7 @@ export function LiveJournalPanel({ market, sizes }: { market: MarketDashboardSta
           {signals.map(s => {
             const label = formatReplaySignal(s);
             return <div key={s.id}>{label.time} <b style={{ color: label.color }}>{label.badge} {label.price}</b>
-             　{label.title} · {label.reason || '未记录原因'}</div>;
+             {'　'}{label.title} · {label.reason || '未记录原因'}</div>;
           })}
           {j?.positions.filter(p => laneId(p) === selected && p.status === 'RESET').map(p =>
             <div key={p.positionId}>{p.endAt && stamp(p.endAt)} 已重置 · 原开仓 {stamp(p.entryAt)} · {p.reason}</div>)}

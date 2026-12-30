@@ -35,6 +35,7 @@ describe('盘中实录首屏', () => {
       '12/29 13:11:04', '反T · 待买回 B', 'S 25.33', '-20.00 元', '主笔测试原因', '当日分时与提示点']) {
       expect(html).toContain(text);
     }
+    expect(html).toContain('<title>13:11:04 B 25.38 主笔测试原因</title>');
     expect(html).not.toContain('另一笔原因');
     expect(html).not.toContain('确认重置此笔');
     expect(html).not.toContain('-5.00 元');
@@ -102,6 +103,20 @@ describe('盘中实录首屏', () => {
     market.status.lastUpdatedAt += 61000;
     expect(render(market)).toContain('缺价或陈旧');
     expect(render(market)).not.toContain('+15.00');
+  });
+
+  it('按注册展示名区分同名观察，未知策略保留原 ID，旧 ETF 标签不变', () => {
+    const market = fixture();
+    const p = market.liveStrategyJournal!.positions[0];
+    Object.assign(p, { strategy: 'custom-X', displayName: '自定义策略' });
+    expect(render(market)).toContain('观察 自定义策略 · v1');
+    Object.assign(p, { displayName: ' ' });
+    expect(render(market)).toContain('观察 custom-X · v1');
+    expect(render(market)).not.toContain('ETF custom-X');
+    for (const strategy of ['A', 'D']) {
+      Object.assign(p, { strategy });
+      expect(render(market)).toContain('观察 ETF ' + strategy + ' · v1');
+    }
   });
 
   it('缺主账本仍可查看并行记录和缺口，不借用主提醒原因', () => {
