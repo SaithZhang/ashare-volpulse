@@ -71,14 +71,14 @@ export function ObservationBar({ market, symbol, observation, onSymbol }: {
         if (symbol) onSymbol(observationTarget(next, symbol, market));
       }}>
       <option value="recorded">实际提醒</option>
-      <optgroup label="静默观察">
+      <optgroup label="静默观察 · 回算">
         <option value="stock">个股 · 原版正 T</option>
         <option value="stock-trail">个股 · 原版 + 高点回落</option>
         <option value="A">ETF · A 经典</option>
         <option value="D">ETF · D 12.28</option>
       </optgroup>
     </select>
-    {silent && <span className="observation-tag">静默观察 · 按分钟模拟 · 不发提醒</span>}
+    {silent && <span className="observation-tag">静默观察 · 按需回算 · 不发提醒</span>}
     <span className="tone-up">B 买入</span><span className="tone-down">S 卖出</span>
     {status && <span className="badge-warn">{status}</span>}
     {shown.map(signal => {

@@ -7,7 +7,7 @@ import { formatPrice, formatReplaySignal, formatSignedPct, getSignedToneClass } 
 
 const key = 'intraday-simulation-sizes';
 const valid = (n: number) => Number.isSafeInteger(n) && n > 0 && n <= 100000000 && n % 100 === 0;
-function readSizes() {
+export function readSizes() {
   try {
     const saved = JSON.parse(localStorage.getItem(key) ?? 'null');
     if (saved && valid(saved.stock) && valid(saved.etf)) return saved as typeof defaultSizes;
@@ -33,12 +33,13 @@ function leg(signal: ReplayFusionSignal, date: string) {
   </span>;
 }
 
-export function IntradayPanel({ market, onJump, silent }: {
+export function IntradayPanel({ market, onJump, silent, sizes, setSizes }: {
+  sizes: typeof defaultSizes;
+  setSizes: (sizes: typeof defaultSizes) => void;
   market: MarketDashboardState | null;
   silent?: boolean;
   onJump: (symbol: string) => void;
 }) {
-  const [sizes, setSizes] = useState(readSizes);
   const [error, setError] = useState('');
   const date = market?.status.tradeDate;
   const book = market?.intradayBook;
@@ -46,7 +47,7 @@ export function IntradayPanel({ market, onJump, silent }: {
   const { rows, realized, floating, total, daily, realizedPct, floatingPct, totalPct, dailyPct } = priceIntradayBook(book, date,
     market.status.prevTradeDate, market.watchlist, sizes, market.status);
   return <section className="panel-card intraday">
-    <div className="panel-title"><strong>模拟 · {date} · 做 T</strong>
+    <div className="panel-title"><strong>{silent ? '按需回算' : '主提醒模拟'} · {date} · 做 T</strong>
       <form onSubmit={e => {
         e.preventDefault();
         const data = new FormData(e.currentTarget);

@@ -1,4 +1,5 @@
-import { IntradayPanel } from './IntradayPanel';
+import { LiveJournalPanel } from './LiveJournalPanel';
+import { IntradayPanel, readSizes } from './IntradayPanel';
 import { ObservationBar, useObservation } from './ObservationBar';
 import { StrategyComparePanel, StrategyViewSwitch } from './StrategyComparePanel';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -77,6 +78,7 @@ export function DetailView() {
   const [activeSettingsSubPage, setActiveSettingsSubPage] =
     useState<SettingsSubPage>(DEFAULT_SETTINGS_SUBPAGE);
   const [selectedSymbol, setSelectedSymbol] = useState<string>(MARKET_TOTAL_SYMBOL);
+  const [sizes, setSizes] = useState(readSizes);
   const showObservation = activeTab === 'chart' || activeTab === 'strategy';
   const [comparing, setComparing] = useState(() => new URLSearchParams(window.location.search).get('compare') === '1');
   const compare = comparing && !!market && !market.status.replay && showObservation;
@@ -554,6 +556,7 @@ export function DetailView() {
         </header>
 
         <main ref={bodyRef} className={`detail-body ${activeTab === 'settings' ? 'detail-body-settings' : ''}`}>
+          {activeTab === 'strategy' && <LiveJournalPanel key={shell?.detailFocusSeq} market={market} sizes={sizes} />}
           {showObservation && !market?.status.replay && (
             <div className="observation-bar">
               <StrategyViewSwitch comparing={comparing} onChange={setComparing} disabled={!market}/>
@@ -570,7 +573,7 @@ export function DetailView() {
           )}
           {compare && <StrategyComparePanel key={selectedSymbol} market={market} symbol={selectedSymbol}
             visible={shell?.detailVisible === true}/>}
-          {activeTab === 'strategy' && !compare && <IntradayPanel market={observation.view} silent={silent} onJump={handleJumpToChart} />}
+          {activeTab === 'strategy' && !compare && <IntradayPanel sizes={sizes} setSizes={setSizes} market={observation.view} silent={silent} onJump={handleJumpToChart} />}
           {activeTab === 'chart' && !compare && (
             <>
               <UpdateBanner

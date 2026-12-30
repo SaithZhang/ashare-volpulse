@@ -110,7 +110,7 @@ export function StrategyComparePanel({ market, replay, symbol: initialSymbol, vi
       <strong>多策略对照</strong>
       <span>{date}　{replay?.currentTimeLabel ?? (market.status.mode !== 'LIVE' && data?.step === 240
         ? '收盘' : formatClockTime(market.status.lastUpdatedAt))}</span>
-      <span className="cmp-mode">静默观察 · 只显示 B/S</span>
+      <span className="cmp-mode">主提醒记录 · 其余按需回算 B/S</span>
       <button type="button" className={'btn btn-sm' + (only ? ' btn-accent' : '')} aria-pressed={only}
         onClick={() => {
           if (!only && !active?.difference && different.length) onSymbol(different[0].item.symbol);
