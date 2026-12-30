@@ -507,7 +507,7 @@ export class DashboardStateBuilder {
       ? this.getMultiDayBaseline?.(MARKET_TOTAL_SYMBOL, ctx.displayTradeDate)
       : null;
     const lastClosedMarketBar = marketTotal.todaySeries.find((b) => b.minuteIndex === lastClosedIndex);
-    const marketContext = computeMarketFusionContext({
+    const marketInput = {
       todayBars: marketTotal.todaySeries,
       prevBars: marketTotal.prevSeries,
       prevFullDayTurnover: marketTotal.prevFullDayTurnover,
@@ -518,7 +518,8 @@ export class DashboardStateBuilder {
       minuteIndex: lastClosedMarketBar?.minuteIndex ?? null,
       currentTodayCumTurnover: lastClosedMarketBar?.cumTurnover ?? null,
       config: fusionConfig,
-    });
+    };
+    const marketContext = computeMarketFusionContext(marketInput);
 
     const entryDataReady =
       marketThresholdObservation.snapshotValid &&
@@ -694,14 +695,20 @@ export class DashboardStateBuilder {
               const bar = this.store.todayBars.get(sym)?.find(b => b.minuteIndex === lastClosedIndex);
               return isCurrent(frame.quotes.get(sym)) && !!bar && frame.closed.has(bar);
             }) && (!fusionConfig.rl2 || ['000852.SH', '000016.SH'].every(sym => isCurrent(frame.quotes.get(sym))));
+            const v3Market = computeMarketFusionContext({ ...marketInput, config: DEFAULT_FUSION_STRATEGY_CONFIG }, 'raw');
+            const v3Ready = marketReceived && entryDataReady && v3Market.spreadPct !== null &&
+              v3Market.mktCumPctPrev !== null && ['000852.SH', '000016.SH'].every(sym => isCurrent(frame.quotes.get(sym)));
+            const prev = this.store.prevBars.get('588000.SH')?.at(-1);
             journal.record({ ...batch, symbols: fusionSymbols, entryDataReady: entryDataReady && marketReceived },
-              fusionConfig, frame);
+              fusionConfig, { ...frame, v3Market, v3Ready, previousCloseBar: prev?.minuteIndex === 239 &&
+                prev.tradeDate === ctx.prevTradeDate ? { tradeDate: prev.tradeDate, price: prev.price } : undefined });
           } catch {
-            liveStrategyJournal = journal.snapshot(tradeDate);
+            liveStrategyJournal = journal.dashboardSnapshot(tradeDate, ctx.journalFrame.observedAt, status, watchlist);
             liveStrategyJournal.warnings.push('静默记录写入失败，本轮未保存，显示上次恢复点');
           }
         }
-        liveStrategyJournal ??= journal.snapshot(tradeDate);
+        liveStrategyJournal ??= journal.dashboardSnapshot(tradeDate, ctx.journalFrame.observedAt, status, watchlist);
+        liveStrategyJournal.monitorEnabled = fusionConfig.enabled;
       } catch {
         liveStrategyJournal = { tradeDate, summaries: [], signals: [], positions: [], warnings: ['静默账本不可用'] };
       }

@@ -183,6 +183,20 @@ describe('fusionStrategyEngine pure helpers', () => {
     expect(computeAshareLimitPrices('600519.SH', 0).limitUp).toBeNull();
   });
 
+  it('V3 临界值保留 14.996 和 0.254，原生主提醒保持两位小数', () => {
+    const input = {
+      todayBars: [{ minuteIndex: 234, cumTurnover: 100 * YI }],
+      prevBars: [{ minuteIndex: 234, cumTurnover: 100 * YI }, { minuteIndex: 239, cumTurnover: 100 * YI }],
+      prevFullDayTurnover: 100 * YI, predictionProfile: null, baseline5dBars: null,
+      csi1000ChangePct: .254, sse50ChangePct: 0, minuteIndex: 239,
+      currentTodayCumTurnover: 114.996 * YI, config: DEFAULT_FUSION_STRATEGY_CONFIG,
+    };
+    expect(computeMarketFusionContext(input)).toMatchObject({ spreadPct: .25, mktProjJumpYi5: 15, revRl2BullBlocked: true });
+    expect(computeMarketFusionContext(input, 'raw')).toMatchObject({
+      spreadPct: .254, mktProjJumpYi5: 14.996, revRl2BullBlocked: false,
+    });
+  });
+
   it('computes market fusion context with 10d shrinkage, fallback, RL2 shrink block, and reverse RL2 bull block', () => {
     const prevBars = buildUniformMinuteSeries(240, 50 * YI);
     const todayBars = buildUniformMinuteSeries(40, 60 * YI);

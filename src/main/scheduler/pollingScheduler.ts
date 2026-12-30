@@ -354,6 +354,13 @@ export class PollingScheduler {
 
   updateFusionStrategy(next: Partial<FusionStrategyConfig> | null | undefined): void {
     this.stateBuilder.updateFusionStrategy(next);
+    if (next?.etfReverseEnabled === false) {
+      try {
+        this.db.journal.revokeReverseEntries(this.nowFn());
+      } catch {
+        console.warn('[journal] 反 T 待开撤销未写入，下一帧重试');
+      }
+    }
     if (typeof next?.enabled === 'boolean') {
       this.fusionEnabled = next.enabled;
     }
@@ -364,11 +371,35 @@ export class PollingScheduler {
     return this.db.getFusionPositions();
   }
 
+  setJournalEnabled(req: import('../../shared/liveStrategyJournal').SetJournalEnabledRequest) {
+    const state = this.latestState;
+    const date = state?.status.tradeDate;
+    if (this.stopped || !state || !date || state.status.replay || req?.tradeDate !== date ||
+        state.liveStrategyJournal?.readOnly !== false) {
+      return { ok: false, message: '历史记录只读或调度未就绪' };
+    }
+    const now = this.nowFn();
+    const journal = this.db.journal;
+    const result = journal.setEnabled(req, now);
+    if (result.ok) {
+      try {
+        const liveStrategyJournal = journal.dashboardSnapshot(date, now, state.status, state.watchlist);
+        liveStrategyJournal.monitorEnabled = this.fusionEnabled;
+        this.latestState = { ...state, liveStrategyJournal };
+        this.onStateUpdate?.(this.latestState);
+      } catch {
+        return { ok: true, message: '配置已保存，等待下一轮刷新' };
+      }
+    }
+    return result;
+  }
+
   resetStrategyPosition(req: import('../../shared/liveStrategyJournal').ResetStrategyPositionRequest |
     import('../../shared/liveStrategyJournal').ResetMainStrategyPositionRequest, main: boolean) {
     const state = this.latestState;
     const date = state?.status.tradeDate;
-    if (!state || !date || this.stopped || state.status.replay || !req || typeof req !== 'object' ||
+    if (!state || !date || this.stopped || state.status.replay || state.liveStrategyJournal?.readOnly ||
+        date !== getShanghaiParts(this.nowFn()).dateStr || !req || typeof req !== 'object' ||
         main !== ('entryId' in req)) return { ok: false, message: '当前无法核验原始持仓' };
     const now = this.nowFn();
     const result = 'entryId' in req ? this.stateBuilder.resetMainPosition(req, now) : this.db.journal.reset(req, now);
@@ -386,7 +417,10 @@ export class PollingScheduler {
             stopLossPrice: null, pendingExitReason: null, statusHint: '已中止跟踪' };
           next.fusion = { ...state.fusion, positions: this.db.getFusionPositions(), symbolStates };
         }
-      } else next.liveStrategyJournal = this.db.journal.snapshot(date);
+      } else {
+        next.liveStrategyJournal = this.db.journal.dashboardSnapshot(date, now, state.status, state.watchlist);
+        next.liveStrategyJournal.monitorEnabled = this.fusionEnabled;
+      }
       this.latestState = next;
       this.onStateUpdate?.(next);
     } catch {

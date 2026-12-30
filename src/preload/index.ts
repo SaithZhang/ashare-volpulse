@@ -98,6 +98,7 @@ const api: PreloadApi = {
 
   getFusionPositions: () => ipcRenderer.invoke(IPC_CHANNELS.FUSION_GET_POSITIONS),
   observeFusion: (choice) => ipcRenderer.invoke(IPC_CHANNELS.FUSION_OBSERVE, choice),
+  setJournalEnabled: request => ipcRenderer.invoke(IPC_CHANNELS.SET_JOURNAL_ENABLED, request),
   resetMainStrategyPosition: request => ipcRenderer.invoke(IPC_CHANNELS.RESET_MAIN_STRATEGY_POSITION, request),
   resetStrategyPosition: request => ipcRenderer.invoke(IPC_CHANNELS.RESET_STRATEGY_POSITION, request),
   compareStrategies: (scope, choices) => ipcRenderer.invoke(IPC_CHANNELS.FUSION_COMPARE, scope, choices),

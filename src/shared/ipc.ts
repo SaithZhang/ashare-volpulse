@@ -78,6 +78,7 @@ export const IPC_CHANNELS = {
   FUSION_GET_POSITIONS: 'fusion:get-positions',
   FUSION_OBSERVE: 'fusion:observe',
   FUSION_COMPARE: 'fusion:compare',
+  SET_JOURNAL_ENABLED: 'fusion:set-journal-enabled',
   RESET_MAIN_STRATEGY_POSITION: 'fusion:reset-main-strategy-position',
   RESET_STRATEGY_POSITION: 'fusion:reset-strategy-position',
   FUSION_CLEAR_POSITION: 'fusion:clear-position',
@@ -207,6 +208,7 @@ export interface PreloadApi {
   simulateAlert(direction: AlertDirection, symbol?: string): Promise<AlertDispatchPayload>;
   getFusionPositions(): Promise<FusionPositionRow[]>;
   observeFusion(choice: ObservationStrategy): Promise<(ReplayStrategyState & { tradeDate: string; step: number }) | null>;
+  setJournalEnabled(request: import('./liveStrategyJournal').SetJournalEnabledRequest): Promise<ResetStrategyPositionResult>;
   resetMainStrategyPosition(request: ResetMainStrategyPositionRequest): Promise<ResetStrategyPositionResult>;
   resetStrategyPosition(request: ResetStrategyPositionRequest): Promise<ResetStrategyPositionResult>;
   compareStrategies(scope: 'live' | 'replay', choices: ComparisonChoice[]): Promise<StrategyComparison | null>;

@@ -2862,7 +2862,7 @@ describe('前向静默账本', () => {
     const db = new AppDatabase(':memory:');
     const storage = new DatabaseSync(':memory:');
     const extra: JournalExperiment = {
-      id: 'test-stock', version: '1', displayName: '测试观察', scope: 'fusion_high_avg_ref',
+      id: 'test-stock', defaultEnabled: true, version: '1', displayName: '测试观察', scope: 'fusion_high_avg_ref',
       native: 'stock', parameters: { stopLoss: -.01 },
     };
     const injected = [...journalExperiments, extra];
@@ -2963,4 +2963,100 @@ describe('前向静默账本', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe('前向版本管理与当日成绩', () => {
+  it('关停只管原仓退出，主仓独立，旧请求与历史请求不能覆盖新配置', async () => {
+    const db = new AppDatabase(':memory:');
+    try {
+      const { tick, scheduler } = journalFixture(db, true);
+      await tick();
+      const { liveStrategyJournal: j } = await tick(60_000);
+      const get = () => scheduler.getLatestState()!.liveStrategyJournal!.catalog!.find(c => c.strategyId === 'stock')!;
+      const item = get();
+      expect(item).toMatchObject({ status: 'ENABLED', openCount: 1, score: { floating: 0, realized: null } });
+      const req = { strategyId: item.strategyId, version: item.version, revision: item.revision,
+        tradeDate: j!.tradeDate, enabled: false };
+      for (const bad of [{ version: '2' }, { strategyId: 'unknown' }, { tradeDate: '2026-11-23' }])
+        expect(scheduler.setJournalEnabled({ ...req, ...bad }).ok).toBe(false);
+      const before = db.getFusionPositions();
+      expect(scheduler.setJournalEnabled(req).ok).toBe(true);
+      expect(get()).toMatchObject({ status: 'EXIT_ONLY', enabled: false, openCount: 1 });
+      expect(scheduler.setJournalEnabled(req).ok).toBe(false);
+      expect(db.getFusionPositions()).toEqual(before);
+      expect(db.journal.snapshot(req.tradeDate).catalog!.find(c => c.strategyId === 'stock-trail')?.enabled).toBe(true);
+      await tick(3000, .98, true);
+      expect(get().score.floating).toBeNull();
+      await tick(3000, .97);
+      expect(get()).toMatchObject({ status: 'DISABLED', openCount: 0,
+        score: { realized: -3.5, closedCount: 1, resetCount: 0, floating: null } });
+      await tick(3000);
+      expect(get().openCount).toBe(0);
+      const revision = get().revision;
+      expect(scheduler.setJournalEnabled({ ...req, revision, enabled: true }).ok).toBe(true);
+      await tick(3000);
+      expect(get().openCount).toBe(0);
+      expect(scheduler.setJournalEnabled({ ...req, revision }).ok).toBe(false);
+    } finally { db.close(); }
+  });
+
+  it('同 ID 两版本独立，配置审计跨重启，旧日只读，关停后跨日不重新开仓', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'switch-'));
+    const file = join(dir, 'switch.db');
+    let db = new AppDatabase(file);
+    const audit = new DatabaseSync(file);
+    try {
+      const first = journalFixture(db, true);
+      await first.tick();
+      const j = (await first.tick(60_000)).liveStrategyJournal!;
+      const req = { strategyId: 'stock', version: '1', revision: 0, tradeDate: j.tradeDate, enabled: false };
+      const at = shanghaiToTimestampMs(j.tradeDate, 10, 0, 16);
+      const versions = new LiveJournalStore(audit, [...journalExperiments,
+        { ...journalExperiments[0], version: '2', defaultEnabled: false }]);
+      expect(versions.setEnabled({ ...req, version: '2', enabled: true }, at).ok).toBe(true);
+      expect(versions.setEnabled(req, at).ok).toBe(true);
+      expect(versions.setEnabled(req, at).ok).toBe(false);
+      const rows = versions.snapshot(req.tradeDate, at).catalog!.filter(c => c.strategyId === 'stock');
+      expect(rows.map(c => c.enabled)).toEqual([false, true]);
+      expect(audit.prepare('SELECT count(*) AS n FROM journal_switches').get()?.n).toBe(2);
+      db.close();
+      db = new AppDatabase(file);
+      const restarted = journalFixture(db);
+      const after = (await restarted.tick(65_000, .97)).liveStrategyJournal!;
+      expect(after.catalog!.find(c => c.strategyId === 'stock')).toMatchObject({ enabled: false, openCount: 0 });
+      const tomorrow = journalFixture(db, false, '2026-11-25');
+      await tomorrow.tick();
+      const next = (await tomorrow.tick(60_000)).liveStrategyJournal!;
+      expect(next.signals.some(s => s.strategy === 'stock')).toBe(false);
+      expect(next.signals.some(s => s.strategy === 'stock-trail')).toBe(true);
+      expect(db.journal.snapshot(j.tradeDate, at + 86400000).readOnly).toBe(true);
+      expect(db.journal.setEnabled({ ...req, enabled: true, revision: rows[0].revision }, at + 86400000).ok).toBe(false);
+    } finally {
+      audit.close();
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+it('V3 使用当前批次开盘价、前收和独立五分钟窗口，主策略参数不改变其输入', async () => {
+  const db = new AppDatabase(':memory:');
+  try {
+    const { scheduler, tick } = journalFixture(db, true);
+    const spy = vi.spyOn(db.journal, 'record');
+    const j = (await tick()).liveStrategyJournal!;
+    const item = j.catalog!.find(c => c.strategyId === 'V3')!;
+    expect(scheduler.setJournalEnabled({ strategyId: item.strategyId, tradeDate: j.tradeDate,
+      version: item.version, revision: item.revision, enabled: true }).ok).toBe(true);
+    scheduler.updateFusionStrategy({ etfW: 10, rl2: false });
+    await tick(60_000);
+    const [batch, config, frame] = spy.mock.calls.at(-1)!;
+    expect(frame.quotes.get('588000.SH')).toMatchObject({ open: 3510, prevClose: 1 });
+    expect(frame.v3Ready).toBe(true);
+    expect(config.etfW).toBe(10);
+    expect(frame.v3Market?.mktProjJumpYi5).not.toBe(batch.marketContext.mktProjJumpYi5);
+    scheduler.updateFusionStrategy({ etfW: 5, rl2: true });
+    await tick(3000);
+    expect(spy.mock.calls.at(-1)![2].v3Market).toEqual(frame.v3Market);
+  } finally { db.close(); }
 });

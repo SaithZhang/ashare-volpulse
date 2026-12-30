@@ -534,7 +534,7 @@ function buildMinuteTurnoverMap(series: readonly MinuteTurnoverPoint[]): Map<num
 /**
  * 计算两市大盘因果过滤上下文（000001.SH + 399106.SZ + 中证1000-上证50）。
  */
-export function computeMarketFusionContext(input: FusionMarketContextInput): FusionMarketContext {
+export function computeMarketFusionContext(input: FusionMarketContextInput, precision: 'rounded' | 'raw' = 'rounded'): FusionMarketContext {
   const {
     todayBars,
     prevBars,
@@ -548,12 +548,13 @@ export function computeMarketFusionContext(input: FusionMarketContextInput): Fus
     config,
   } = input;
 
+  const marketValue = (value: number) => precision === 'raw' ? value : Math.round(value * 100) / 100;
   const spreadPct =
     typeof csi1000ChangePct === 'number' &&
     Number.isFinite(csi1000ChangePct) &&
     typeof sse50ChangePct === 'number' &&
     Number.isFinite(sse50ChangePct)
-      ? Math.round((csi1000ChangePct - sse50ChangePct) * 100) / 100
+      ? marketValue(csi1000ChangePct - sse50ChangePct)
       : null;
 
   if (minuteIndex === null || minuteIndex < 0 || minuteIndex >= 240) {
@@ -636,7 +637,7 @@ export function computeMarketFusionContext(input: FusionMarketContextInput): Fus
     const dCur = computeProjDeltaYi(minuteIndex);
     const dPrev = computeProjDeltaYi(minuteIndex - w);
     if (dCur !== null && dPrev !== null) {
-      mktProjJumpYi5 = Math.round((dCur - dPrev) * 100) / 100;
+      mktProjJumpYi5 = marketValue(dCur - dPrev);
     }
   }
 

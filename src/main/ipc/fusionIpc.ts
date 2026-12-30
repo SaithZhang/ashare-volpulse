@@ -27,6 +27,16 @@ import type { MainIpcContext } from './types';
 export function registerFusionIpcHandlers(ctx: MainIpcContext): void {
   const { ipcMain, runtime } = ctx;
 
+  ipcMain.handle(IPC_CHANNELS.SET_JOURNAL_ENABLED, (_event, request) => {
+    if (!runtime.scheduler || runtime.replayEngine || runtime.isCleanupInProgress)
+      return { ok: false, message: '回放或调度未就绪，无法切换' };
+    try {
+      return runtime.scheduler.setJournalEnabled(request);
+    } catch {
+      return { ok: false, message: '前向设置未保存，请检查本地存储' };
+    }
+  });
+
   for (const channel of [IPC_CHANNELS.RESET_STRATEGY_POSITION, IPC_CHANNELS.RESET_MAIN_STRATEGY_POSITION]) {
     ipcMain.handle(channel, (_event, request) => {
       if (!runtime.scheduler || runtime.replayEngine || runtime.isCleanupInProgress) {

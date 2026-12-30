@@ -26,6 +26,9 @@ export interface JournalPosition extends JournalIdentity {
   status: 'OPEN' | 'CLOSED' | 'RESET';
   entryAt: number;
   entryPrice: number;
+  /** V3 跨日价格按引擎口径折算，原始开仓信号不变。 */
+  basisDate?: string;
+  basisUnknown?: boolean;
   stopLossPrice?: number | null;
   endAt: number | null;
   endPrice: number | null;
@@ -34,6 +37,7 @@ export interface JournalPosition extends JournalIdentity {
 }
 
 export type JournalSignal = ReplayFusionSignal & JournalIdentity & {
+  execution?: { signalDate: string; signalMinuteIndex: number; minuteIndex: number; source: string; reason: string };
   positionId: string | null;
   quoteAt: number | null;
 };
@@ -41,6 +45,9 @@ export type JournalSignal = ReplayFusionSignal & JournalIdentity & {
 /** 仅真实调度器的静默模拟。时间均为毫秒，重置不产生买卖点。 */
 export interface LiveStrategyJournal {
   tradeDate: string;
+  catalog?: JournalCatalogItem[];
+  readOnly?: boolean;
+  monitorEnabled?: boolean;
   summaries: JournalSummary[];
   signals: JournalSignal[];
   positions: JournalPosition[];
@@ -63,4 +70,32 @@ export interface ResetMainStrategyPositionRequest {
   symbol: string;
   entryAt: number;
   reason: string;
+}
+
+export interface JournalCatalogItem {
+  strategyId: string;
+  version: string;
+  displayName: string;
+  source: string;
+  scope: 'stock' | 'etf';
+  enabled: boolean;
+  revision: number;
+  openCount: number;
+  status: 'ENABLED' | 'EXIT_ONLY' | 'DISABLED' | 'UNAVAILABLE';
+  /** 展示日平仓整笔与当日中止，所有未平按有效行情估值。股票100股、ETF10000份，毛额元。 */
+  score: {
+    closedCount: number;
+    resetCount: number;
+    realized: number | null;
+    floating: number | null;
+    gaps: number | null;
+  };
+}
+
+export interface SetJournalEnabledRequest {
+  strategyId: string;
+  version: string;
+  enabled: boolean;
+  revision: number;
+  tradeDate: string;
 }
