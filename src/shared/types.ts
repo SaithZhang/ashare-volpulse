@@ -806,6 +806,10 @@ export interface MonitorConfig {
   fusionStrategy?: FusionStrategyConfig;
 }
 
+export type MonitorPatch = Omit<Partial<MonitorConfig>, 'fusionStrategy'> & {
+  fusionStrategy?: Partial<FusionStrategyConfig>;
+};
+
 /** 单只自选股自定义告警阈值覆写（序列化存入 watchlist.custom_thresholds_json） */
 export interface WatchlistThresholdOverride extends SymbolThresholdRules {
   etfStrategy?: EtfStrategy;

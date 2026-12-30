@@ -18,6 +18,7 @@ import type {
   HudMode,
   MarketDashboardState,
   MonitorConfig,
+  MonitorPatch,
   OpenDetailOptions,
   ReplayMonitorParams,
   ReplaySessionState,
@@ -54,7 +55,7 @@ const api: PreloadApi = {
     ipcRenderer.invoke(IPC_CHANNELS.TICKER_SEARCH, keyword, limit),
 
   getMonitorConfig: () => ipcRenderer.invoke(IPC_CHANNELS.MONITOR_GET_CONFIG),
-  updateMonitorConfig: (patch: Partial<MonitorConfig>) =>
+  updateMonitorConfig: (patch: MonitorPatch) =>
     ipcRenderer.invoke(IPC_CHANNELS.MONITOR_UPDATE_CONFIG, patch),
 
   getWatchlist: () => ipcRenderer.invoke(IPC_CHANNELS.WATCHLIST_GET_ALL),
@@ -98,6 +99,8 @@ const api: PreloadApi = {
 
   getFusionPositions: () => ipcRenderer.invoke(IPC_CHANNELS.FUSION_GET_POSITIONS),
   observeFusion: (choice) => ipcRenderer.invoke(IPC_CHANNELS.FUSION_OBSERVE, choice),
+  getStrategyPerformance: query => ipcRenderer.invoke(IPC_CHANNELS.GET_STRATEGY_PERFORMANCE, query),
+  applyMainStrategy: request => ipcRenderer.invoke(IPC_CHANNELS.APPLY_MAIN_STRATEGY, request),
   setJournalEnabled: request => ipcRenderer.invoke(IPC_CHANNELS.SET_JOURNAL_ENABLED, request),
   resetMainStrategyPosition: request => ipcRenderer.invoke(IPC_CHANNELS.RESET_MAIN_STRATEGY_POSITION, request),
   resetStrategyPosition: request => ipcRenderer.invoke(IPC_CHANNELS.RESET_STRATEGY_POSITION, request),

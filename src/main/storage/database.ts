@@ -48,6 +48,11 @@ export class AppDatabase {
     return this.journalStore ??= new LiveJournalStore(this.db);
   }
 
+  /** 仅供主进程的只读成绩线程使用，不向渲染进程暴露路径。 */
+  getDatabasePath(): string | null {
+    return this.db.location();
+  }
+
   constructor(dbPath: string) {
     if (dbPath !== ':memory:') {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });

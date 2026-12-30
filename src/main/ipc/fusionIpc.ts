@@ -21,11 +21,23 @@ import type {
 } from '../../shared/types';
 import { StrategyReplay } from '../replay/strategyReplay';
 import { parseEtfSelection } from '../storage/watchlistService';
+import { createPerformanceHandler } from './performanceQuery';
+import { applyMainStrategy } from './mainStrategy';
 import type { MainIpcContext } from './types';
 
 /** 注册 Fusion 做 T 持仓管理、手动登记、模拟弹窗测试与弹窗关闭 IPC */
 export function registerFusionIpcHandlers(ctx: MainIpcContext): void {
   const { ipcMain, runtime } = ctx;
+
+  ipcMain.handle(IPC_CHANNELS.GET_STRATEGY_PERFORMANCE, createPerformanceHandler(runtime));
+
+  ipcMain.handle(IPC_CHANNELS.APPLY_MAIN_STRATEGY, (_event, request) => {
+    try {
+      return applyMainStrategy(ctx, request);
+    } catch {
+      return { ok: false, message: '主提醒配置异常，请刷新核对本地保存状态' };
+    }
+  });
 
   ipcMain.handle(IPC_CHANNELS.SET_JOURNAL_ENABLED, (_event, request) => {
     if (!runtime.scheduler || runtime.replayEngine || runtime.isCleanupInProgress)

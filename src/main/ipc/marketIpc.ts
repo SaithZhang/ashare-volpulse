@@ -1,5 +1,5 @@
 import { IPC_CHANNELS } from '../../shared/ipc';
-import type { BootstrapState, MonitorConfig } from '../../shared/types';
+import type { BootstrapState, MonitorConfig, MonitorPatch } from '../../shared/types';
 import type { MainIpcContext } from './types';
 
 /** 注册市场行情、标的检索、监控配置与启动/留存统计 IPC */
@@ -59,7 +59,7 @@ export function registerMarketIpcHandlers(ctx: MainIpcContext): void {
 
   ipcMain.handle(
     IPC_CHANNELS.MONITOR_UPDATE_CONFIG,
-    async (_event, patch: Partial<MonitorConfig>): Promise<MonitorConfig> => {
+    async (_event, patch: MonitorPatch): Promise<MonitorConfig> => {
       if (!runtime.monitorSettingsStore) {
         throw new Error('MonitorSettingsStore is not initialized.');
       }

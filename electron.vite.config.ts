@@ -17,6 +17,7 @@ export default defineConfig({
       rollupOptions: {
         input: {
           index: resolve('src/main/index.ts'),
+          performanceWorker: resolve('src/main/performanceWorker.ts'),
           pluginWorker: resolve('src/main/plugins/workerEntry.ts'),
         },
         external: ['node:sqlite'],

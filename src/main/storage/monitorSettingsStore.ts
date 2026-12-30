@@ -22,6 +22,7 @@ import {
 } from '../../shared/thresholdRules';
 import type {
   AlertMatchModeType,
+  MonitorPatch,
   BaselineMode,
   MonitorConfig,
   SlopeWindowOption,
@@ -85,7 +86,7 @@ function normalizeBaselineMode(value: unknown, fallback: BaselineMode): Baseline
 
 /** 校验并规范化监控与告警全局配置 */
 export function sanitizeMonitorConfig(
-  raw: Partial<MonitorConfig> | null | undefined,
+  raw: MonitorPatch | null | undefined,
   base: MonitorConfig = DEFAULT_MONITOR_CONFIG
 ): MonitorConfig {
   const src = raw ?? {};
@@ -179,7 +180,7 @@ export class MonitorSettingsStore {
     return sanitizeMonitorConfig(stored, DEFAULT_MONITOR_CONFIG);
   }
 
-  update(patch: Partial<MonitorConfig>): MonitorConfig {
+  update(patch: MonitorPatch): MonitorConfig {
     const current = this.load();
     const next = sanitizeMonitorConfig(patch, current);
     if (next.fusionStrategy) {

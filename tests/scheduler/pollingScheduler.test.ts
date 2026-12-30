@@ -3060,3 +3060,54 @@ it('V3 使用当前批次开盘价、前收和独立五分钟窗口，主策略�
     expect(spy.mock.calls.at(-1)![2].v3Market).toEqual(frame.v3Market);
   } finally { db.close(); }
 });
+
+describe('策略双中心对调度的隔离', () => {
+  it('未点击零写入，开仓后只读成绩与不查询的主提醒、日志及后续平仓一致', async () => {
+    const { createPerformanceHandler } = await import('../../src/main/ipc/performanceQuery');
+    const { readStrategyPerformance } = await import('../../src/main/storage/strategyPerformance');
+    const dir = mkdtempSync(join(tmpdir(), 'centers-read-'));
+    const simulate = async (query: boolean) => {
+      const db = new AppDatabase(join(dir, query ? 'query.db' : 'baseline.db'));
+      try {
+        const { scheduler, tick, dispatch } = journalFixture(db, true);
+        const audit = new DatabaseSync(db.getDatabasePath()!, { readOnly: true });
+        try {
+          const revision = () => audit.prepare('PRAGMA data_version').get()!.data_version;
+          const before = revision();
+          const read = createPerformanceHandler({ scheduler, database: db } as
+            import('../../src/main/shellController').MainRuntimeContainer, async job => {
+            const reader = new DatabaseSync(job.path, { readOnly: true });
+            try { return readStrategyPerformance(reader, job.query, job.asOf); }
+            finally { reader.close(); }
+          });
+          expect(revision()).toBe(before);
+          await tick();
+          const opened = await tick(60_000);
+          expect(opened.liveStrategyJournal!.signals).toHaveLength(4);
+          expect(opened.intradayBook!.signals).toHaveLength(2);
+          const version = revision();
+          if (query) {
+            const report = await read(null, { symbol: '588000.SH', period: 'today', mode: 'common',
+              versions: [{ strategyId: 'A', version: '1' }] });
+            expect(report.asOf).toBe('2026-11-24');
+          }
+          expect(revision()).toBe(version);
+          const closed = await tick(3000, .97);
+          // 两个独立临时库随机生成身份。按首次出现编号，仍校验引用关系和所有业务字段。
+          const ids = new Map<string, number>();
+          const journal = JSON.stringify(db.journal.snapshot('2026-11-24'), (key, value) => {
+            if (!value || (key !== 'runId' && key !== 'positionId')) return value;
+            if (!ids.has(value)) ids.set(value, ids.size);
+            return ids.get(value);
+          });
+          return { alerts: dispatch.mock.calls, book: closed.intradayBook,
+            positions: db.getFusionPositions(), journal };
+        } finally { audit.close(); }
+      } finally { db.close(); }
+    };
+    try {
+      const control = await simulate(false);
+      expect(await simulate(true)).toEqual(control);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});

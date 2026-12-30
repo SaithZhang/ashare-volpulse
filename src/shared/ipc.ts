@@ -1,3 +1,4 @@
+import type { StrategyPerformanceQuery, StrategyPerformanceReport } from './strategyPerformance';
 import type {
   ResetMainStrategyPositionRequest, ResetStrategyPositionRequest, ResetStrategyPositionResult,
 } from './liveStrategyJournal';
@@ -29,6 +30,7 @@ import type {
   HudMode,
   MarketDashboardState,
   MonitorConfig,
+  MonitorPatch,
   ObservationStrategy,
   ComparisonChoice,
   StrategyComparison,
@@ -78,6 +80,8 @@ export const IPC_CHANNELS = {
   FUSION_GET_POSITIONS: 'fusion:get-positions',
   FUSION_OBSERVE: 'fusion:observe',
   FUSION_COMPARE: 'fusion:compare',
+  GET_STRATEGY_PERFORMANCE: 'fusion:get-strategy-performance',
+  APPLY_MAIN_STRATEGY: 'fusion:apply-main-strategy',
   SET_JOURNAL_ENABLED: 'fusion:set-journal-enabled',
   RESET_MAIN_STRATEGY_POSITION: 'fusion:reset-main-strategy-position',
   RESET_STRATEGY_POSITION: 'fusion:reset-strategy-position',
@@ -182,7 +186,7 @@ export interface PreloadApi {
   refreshMarketNow(): Promise<MarketDashboardState | null>;
   searchTickers(keyword: string, limit?: number): Promise<TickerSearchResult[]>;
   getMonitorConfig(): Promise<MonitorConfig>;
-  updateMonitorConfig(patch: Partial<MonitorConfig>): Promise<MonitorConfig>;
+  updateMonitorConfig(patch: MonitorPatch): Promise<MonitorConfig>;
   getWatchlist(): Promise<WatchlistItemRow[]>;
   addWatchlistItem(input: WatchlistAddInput): Promise<WatchlistItemRow[]>;
   removeWatchlistItem(symbol: string): Promise<WatchlistItemRow[]>;
@@ -208,6 +212,8 @@ export interface PreloadApi {
   simulateAlert(direction: AlertDirection, symbol?: string): Promise<AlertDispatchPayload>;
   getFusionPositions(): Promise<FusionPositionRow[]>;
   observeFusion(choice: ObservationStrategy): Promise<(ReplayStrategyState & { tradeDate: string; step: number }) | null>;
+  getStrategyPerformance(query: StrategyPerformanceQuery): Promise<StrategyPerformanceReport>;
+  applyMainStrategy(request: import('./mainStrategy').ApplyMainStrategyRequest): Promise<ResetStrategyPositionResult>;
   setJournalEnabled(request: import('./liveStrategyJournal').SetJournalEnabledRequest): Promise<ResetStrategyPositionResult>;
   resetMainStrategyPosition(request: ResetMainStrategyPositionRequest): Promise<ResetStrategyPositionResult>;
   resetStrategyPosition(request: ResetStrategyPositionRequest): Promise<ResetStrategyPositionResult>;
