@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { resolveFusionSymbolStrategy } from '../../core/fusionStrategyEngine';
 import { getShanghaiParts } from '../../core/tradingClock';
 import { isExchangeFundSymbol } from '../../shared/constants';
 import { IPC_CHANNELS } from '../../shared/ipc';
@@ -32,11 +33,22 @@ export function applyMainStrategy({ runtime }: MainIpcContext, request: ApplyMai
     if ((parseEtfSelection(row).etfStrategy ?? null) === choice) return unchanged;
     watchlist.update({ symbol: row.symbol, etfStrategy: choice });
   } else {
-    if (scope === 'stock' && (choice === 'stock' || choice === 'stock-trail')) {
+    if (scope !== 'stock' && scope !== 'etf') return invalid;
+    if (!watchlist || !Array.isArray(request.expectedInheritedSymbols)) return stale;
+    // 与预览使用同一范围，含暂时关闭做 T 的标的。覆盖撤销和等量换股都要重新确认。
+    const inherited = watchlist.list().filter(row => {
+      const kind = resolveFusionSymbolStrategy(row.symbol);
+      return scope === 'stock' ? kind === 'fusion_high_avg_ref'
+        : kind === 'etf_dual_t_mutex' && !parseEtfSelection(row).etfStrategy;
+    }).map(row => row.symbol);
+    if (!isDeepStrictEqual([...new Set(inherited)].sort(), request.expectedInheritedSymbols)) return stale;
+    if (scope === 'stock') {
+      if (choice !== 'stock' && choice !== 'stock-trail') return invalid;
       if (fusion.stockStrategy === choice) return unchanged;
-    } else if (scope === 'etf' && (choice === 'A' || choice === 'D')) {
+    } else {
+      if (choice !== 'A' && choice !== 'D') return invalid;
       if (fusion.etfStrategy === choice) return unchanged;
-    } else return invalid;
+    }
 
     const next = store.update({ fusionStrategy: scope === 'stock'
       ? { stockStrategy: choice } : { etfStrategy: choice } });

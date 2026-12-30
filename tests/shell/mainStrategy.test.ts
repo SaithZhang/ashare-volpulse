@@ -41,21 +41,57 @@ describe('主策略预览后提交', () => {
   it('注册和同值确认零写入，变更只提交版本，旧快照不能覆盖新选择', () => {
     const { db, apply, store, scheduler, expectedFusion, write, upsert } = fixture();
     try {
-      expect(apply({ scope: 'etf', choice: 'A' })).toBe(true);
+      expect(apply({ scope: 'etf', expectedInheritedSymbols: [symbol], choice: 'A' })).toBe(true);
       expect(write).not.toHaveBeenCalled();
       const patch = vi.spyOn(store, 'update');
-      expect(apply({ scope: 'stock', choice: 'stock-trail' })).toBe(true);
+      expect(apply({ scope: 'stock', expectedInheritedSymbols: ['603986.SH'], choice: 'stock-trail' })).toBe(true);
       expect(patch).toHaveBeenCalledWith({ fusionStrategy: { stockStrategy: 'stock-trail' } });
-      expect(apply({ scope: 'etf', choice: 'D' })).toBe(false);
+      expect(apply({ scope: 'etf', expectedInheritedSymbols: [symbol], choice: 'D' })).toBe(false);
       const saved = store.load().fusionStrategy!;
       expect(saved).toEqual({ ...expectedFusion, stockStrategy: 'stock-trail', stockStrategySince: expect.any(Number) });
       expect(scheduler.updateFusionStrategy).toHaveBeenCalledWith({
         stockStrategy: 'stock-trail', stockStrategySince: saved.stockStrategySince,
       });
-      expect(apply({ scope: 'etf', choice: 'D', expectedFusion: saved })).toBe(true);
+      expect(apply({ scope: 'etf', expectedInheritedSymbols: [symbol], choice: 'D', expectedFusion: saved })).toBe(true);
       expect(store.load().fusionStrategy).toEqual({ ...saved, etfStrategy: 'D', etfStrategySince: expect.any(Number) });
       expect(scheduler.refreshNow).not.toHaveBeenCalled();
       expect(upsert).not.toHaveBeenCalled();
+    } finally { db.close(); }
+  });
+
+  it.each(['新增', '删除', '同数量更换', '撤销覆盖', '未提交清单'])('拒绝全局预览后范围变化：%s', change => {
+    const { db, apply, store, watchlist, scheduler, write, upsert } = fixture();
+    try {
+      const other = '510300.SH';
+      const add = () => watchlist.add({ symbol: other, name: other });
+      if (change === '撤销覆盖') {
+        add();
+        watchlist.update({ symbol: other, etfStrategy: 'A' });
+      }
+      const expectedInheritedSymbols = change === '未提交清单' ? undefined : [symbol];
+      if (change === '新增' || change === '同数量更换') add();
+      if (change === '删除' || change === '同数量更换') watchlist.remove(symbol);
+      if (change === '撤销覆盖') watchlist.update({ symbol: other, etfStrategy: null });
+      const before = { settings: store.load(), rows: watchlist.list() };
+      upsert.mockClear();
+      write.mockClear();
+      expect(apply({ scope: 'etf', choice: 'D', expectedInheritedSymbols })).toBe(false);
+      expect(write).not.toHaveBeenCalled();
+      expect(upsert).not.toHaveBeenCalled();
+      expect(scheduler.updateFusionStrategy).not.toHaveBeenCalled();
+      expect({ settings: store.load(), rows: watchlist.list() }).toEqual(before);
+    } finally { db.close(); }
+  });
+
+  it('按同类实际继承标的核验，忽略排序、异类和已有覆盖，股票同样拒绝范围变化', () => {
+    const { db, apply, watchlist } = fixture();
+    try {
+      watchlist.add({ symbol: '510300.SH', name: 'ETF' });
+      watchlist.add({ symbol: '159915.SZ', name: '创业板' });
+      watchlist.update({ symbol: '159915.SZ', etfStrategy: 'A' });
+      watchlist.add({ symbol: '600519.SH', name: '股票' });
+      expect(apply({ scope: 'stock', choice: 'stock-trail', expectedInheritedSymbols: ['603986.SH'] })).toBe(false);
+      expect(apply({ scope: 'etf', choice: 'D', expectedInheritedSymbols: ['510300.SH', symbol] })).toBe(true);
     } finally { db.close(); }
   });
 
@@ -84,7 +120,7 @@ describe('主策略预览后提交', () => {
   it('拒绝越权选项、历史快照、清理及回放', () => {
     const { db, apply, write, upsert, runtime, status } = fixture();
     try {
-      const request = { scope: 'etf', choice: 'D' };
+      const request = { scope: 'etf', expectedInheritedSymbols: [symbol], choice: 'D' };
       expect(apply({ ...request, choice: 'plugin:test' })).toBe(false);
       expect(apply({ ...request, tradeDate: '2000-01-01' })).toBe(false);
       runtime.isCleanupInProgress = true;

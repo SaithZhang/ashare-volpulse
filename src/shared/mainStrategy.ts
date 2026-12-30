@@ -5,7 +5,7 @@ export type ApplyMainStrategyRequest = {
   tradeDate: string;
   expectedFusion: FusionStrategyConfig;
 } & (
-  | { scope: 'stock'; choice: StockStrategy }
-  | { scope: 'etf'; choice: EtfStrategy }
+  | { scope: 'stock'; choice: StockStrategy; expectedInheritedSymbols: string[] }
+  | { scope: 'etf'; choice: EtfStrategy; expectedInheritedSymbols: string[] }
   | { scope: 'symbol'; symbol: string; expectedThresholdsJson: string | null; choice: EtfStrategy | null }
 );
