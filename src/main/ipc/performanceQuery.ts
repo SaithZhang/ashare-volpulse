@@ -5,6 +5,7 @@ import {
   isPerformanceDate, isStrategyPerformanceQuery,
   type StrategyPerformanceQuery, type StrategyPerformanceReport,
 } from '../../shared/strategyPerformance';
+import type { StrategyPerformanceIdentity } from '../../shared/ipc';
 import type { MainRuntimeContainer } from '../shellController';
 
 export interface PerformanceJob {
@@ -13,7 +14,9 @@ export interface PerformanceJob {
   query: StrategyPerformanceQuery;
 }
 
-function runWorker(job: PerformanceJob): Promise<StrategyPerformanceReport> {
+export type HistoryJob = Pick<PerformanceJob, 'path' | 'asOf'> & { history: true };
+
+function runWorker<T>(job: PerformanceJob | HistoryJob): Promise<T> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(join(__dirname, 'performanceWorker.js'), {
       workerData: job, resourceLimits: { maxOldGenerationSizeMb: 256 },
@@ -32,16 +35,44 @@ function runWorker(job: PerformanceJob): Promise<StrategyPerformanceReport> {
   });
 }
 
-export function createPerformanceHandler(runtime: MainRuntimeContainer, run = runWorker) {
+function performanceDate(runtime: MainRuntimeContainer) {
+  const status = runtime.scheduler?.getLatestState()?.status;
+  const asOf = status?.tradeDate;
+  if (runtime.replayEngine || status?.replay || runtime.isCleanupInProgress ||
+      !isPerformanceDate(asOf) || asOf > getShanghaiParts(Date.now()).dateStr) {
+    throw new Error('回放或交易日期未就绪，暂不可查询成绩');
+  }
+  return asOf;
+}
+
+export function createPerformanceHistoryHandler(runtime: MainRuntimeContainer,
+  run: (job: HistoryJob) => Promise<StrategyPerformanceIdentity[]> = runWorker) {
+  let pending = false;
+  return async () => {
+    if (pending) throw new Error('历史标的查询进行中');
+    const asOf = performanceDate(runtime);
+    const path = runtime.database?.getDatabasePath();
+    if (!path) throw new Error('本地成绩库未就绪');
+    pending = true;
+    try {
+      const rows = await run({ path, asOf, history: true });
+      if (performanceDate(runtime) !== asOf || runtime.database?.getDatabasePath() !== path)
+        throw new Error('历史查询已过期');
+      return rows;
+    } catch {
+      throw new Error('历史标的读取失败或交易日已变化，请重试');
+    } finally {
+      pending = false;
+    }
+  };
+}
+
+export function createPerformanceHandler(runtime: MainRuntimeContainer,
+  run: (job: PerformanceJob) => Promise<StrategyPerformanceReport> = runWorker) {
   let pending = false;
   return async (_event: unknown, input: unknown) => {
     if (pending) throw new Error('已有成绩查询进行中，请稍后重试');
-    const status = runtime.scheduler?.getLatestState()?.status;
-    const asOf = status?.tradeDate;
-    if (runtime.replayEngine || status?.replay || runtime.isCleanupInProgress ||
-        !isPerformanceDate(asOf) || asOf > getShanghaiParts(Date.now()).dateStr) {
-      throw new Error('回放或交易日期未就绪，暂不可查询成绩');
-    }
+    const asOf = performanceDate(runtime);
     if (!isStrategyPerformanceQuery(input) ||
         (input.period === 'custom' && input.endDate! > asOf)) {
       throw new Error('查询条件无效或超出当前交易日');

@@ -73,6 +73,8 @@ export interface ResetMainStrategyPositionRequest {
 }
 
 export interface JournalCatalogItem {
+  /** 指定版本仅适用这些标的。未设置时按 scope 判断。 */
+  symbols?: readonly string[];
   strategyId: string;
   version: string;
   displayName: string;

@@ -635,6 +635,7 @@ export class LiveJournalStore {
         return total * size / 1000;
       };
       catalog.push({ strategyId: e.id, version: e.version, displayName: e.displayName, source: e.native === 'V3' ? e.source + ' · 仅 588000.SH' : e.source ?? '原生',
+        ...(e.native === 'V3' ? { symbols: ['588000.SH'] } : {}),
         scope, enabled, revision: setting.revision, openCount: open.length,
         status: !available ? 'UNAVAILABLE' : enabled ? 'ENABLED' : open.length ? 'EXIT_ONLY' : 'DISABLED',
         score: { closedCount: closed.length, resetCount: rows.filter(p => p.status === 'RESET').length,

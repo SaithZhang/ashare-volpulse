@@ -99,6 +99,7 @@ const api: PreloadApi = {
 
   getFusionPositions: () => ipcRenderer.invoke(IPC_CHANNELS.FUSION_GET_POSITIONS),
   observeFusion: (choice) => ipcRenderer.invoke(IPC_CHANNELS.FUSION_OBSERVE, choice),
+  getStrategyPerformanceHistory: () => ipcRenderer.invoke(IPC_CHANNELS.GET_STRATEGY_PERFORMANCE_HISTORY),
   getStrategyPerformance: query => ipcRenderer.invoke(IPC_CHANNELS.GET_STRATEGY_PERFORMANCE, query),
   applyMainStrategy: request => ipcRenderer.invoke(IPC_CHANNELS.APPLY_MAIN_STRATEGY, request),
   setJournalEnabled: request => ipcRenderer.invoke(IPC_CHANNELS.SET_JOURNAL_ENABLED, request),

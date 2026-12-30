@@ -21,7 +21,7 @@ import type {
 } from '../../shared/types';
 import { StrategyReplay } from '../replay/strategyReplay';
 import { parseEtfSelection } from '../storage/watchlistService';
-import { createPerformanceHandler } from './performanceQuery';
+import { createPerformanceHandler, createPerformanceHistoryHandler } from './performanceQuery';
 import { applyMainStrategy } from './mainStrategy';
 import type { MainIpcContext } from './types';
 
@@ -29,6 +29,7 @@ import type { MainIpcContext } from './types';
 export function registerFusionIpcHandlers(ctx: MainIpcContext): void {
   const { ipcMain, runtime } = ctx;
 
+  ipcMain.handle(IPC_CHANNELS.GET_STRATEGY_PERFORMANCE_HISTORY, createPerformanceHistoryHandler(runtime));
   ipcMain.handle(IPC_CHANNELS.GET_STRATEGY_PERFORMANCE, createPerformanceHandler(runtime));
 
   ipcMain.handle(IPC_CHANNELS.APPLY_MAIN_STRATEGY, (_event, request) => {

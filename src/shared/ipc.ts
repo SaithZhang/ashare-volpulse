@@ -80,6 +80,7 @@ export const IPC_CHANNELS = {
   FUSION_GET_POSITIONS: 'fusion:get-positions',
   FUSION_OBSERVE: 'fusion:observe',
   FUSION_COMPARE: 'fusion:compare',
+  GET_STRATEGY_PERFORMANCE_HISTORY: 'fusion:get-strategy-performance-history',
   GET_STRATEGY_PERFORMANCE: 'fusion:get-strategy-performance',
   APPLY_MAIN_STRATEGY: 'fusion:apply-main-strategy',
   SET_JOURNAL_ENABLED: 'fusion:set-journal-enabled',
@@ -212,6 +213,7 @@ export interface PreloadApi {
   simulateAlert(direction: AlertDirection, symbol?: string): Promise<AlertDispatchPayload>;
   getFusionPositions(): Promise<FusionPositionRow[]>;
   observeFusion(choice: ObservationStrategy): Promise<(ReplayStrategyState & { tradeDate: string; step: number }) | null>;
+  getStrategyPerformanceHistory(): Promise<StrategyPerformanceIdentity[]>;
   getStrategyPerformance(query: StrategyPerformanceQuery): Promise<StrategyPerformanceReport>;
   applyMainStrategy(request: import('./mainStrategy').ApplyMainStrategyRequest): Promise<ResetStrategyPositionResult>;
   setJournalEnabled(request: import('./liveStrategyJournal').SetJournalEnabledRequest): Promise<ResetStrategyPositionResult>;
@@ -288,4 +290,10 @@ export interface PreloadApi {
   onPluginStateUpdated(listener: (snapshot: PluginManagerSnapshot) => void): () => void;
   onPluginOverlaysUpdated(listener: (payload: LivePluginOverlaysPayload) => void): () => void;
   onPluginBadgesUpdated(listener: (payload: LivePluginBadgesPayload) => void): () => void;
+}
+
+export interface StrategyPerformanceIdentity {
+  symbol: string;
+  strategyId: string;
+  version: string;
 }
