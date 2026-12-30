@@ -13,6 +13,7 @@ import {
 import { PollingScheduler } from '../../src/main/scheduler';
 import { DashboardStateBuilder } from '../../src/main/scheduler/dashboardStateBuilder';
 import { createSchedulerMarketStore } from '../../src/main/scheduler/schedulerHelpers';
+import { journalExperiments, LiveJournalStore, type JournalExperiment } from '../../src/main/storage/liveStrategyJournal';
 import { AppDatabase } from '../../src/main/storage/database';
 import type {
   AlertEventInput,
@@ -2555,6 +2556,7 @@ function journalFixture(db: AppDatabase, alerts = false, day = '2026-11-24') {
   let now = shanghaiToTimestampMs(day, 9, 59, 15);
   let price = 1.005;
   let missing = false;
+  let quoteLag = 0;
   const symbols = ['588000.SH', '603986.SH'];
   for (const symbol of [...symbols, '600176.SH']) {
     db.upsertWatchlistItem({ symbol, name: symbol, sortOrder: 0, alertEnabled: false,
@@ -2580,7 +2582,7 @@ function journalFixture(db: AppDatabase, alerts = false, day = '2026-11-24') {
       for (const symbol of codes) {
         if (missing && symbols.includes(symbol)) continue;
         const turnover = symbols.includes(symbol) ? 3050 : 62e9;
-        const snap = makeSnapshot({ symbol, tradeDate: day, timestampMs: now, price, prevClose: 1, turnover });
+        const snap = makeSnapshot({ symbol, tradeDate: day, timestampMs: now - quoteLag, price, prevClose: 1, turnover });
         if (symbols.includes(symbol)) snap.volumeShares = turnover;
         map.set(symbol, snap);
       }
@@ -2596,7 +2598,8 @@ function journalFixture(db: AppDatabase, alerts = false, day = '2026-11-24') {
     nowFn: () => now, sleepFn: async () => {}, backfillDelayMs: 0, onAlertTriggered: dispatch,
     fusionStrategy: { enabled: true, maxEntriesPerDay: 2 }, alertConfig: { enabled: alerts },
   });
-  return { scheduler, dispatch, tick: async (offset = 0, nextPrice = 1.005, skip = false) => {
+  return { scheduler, dispatch, tick: async (offset = 0, nextPrice = 1.005, skip = false, lag = 0) => {
+    quoteLag = lag;
     now += offset;
     price = nextPrice;
     missing = skip;
@@ -2849,6 +2852,112 @@ describe('前向静默账本', () => {
       db.pruneOlderThanTradingDays(1, '2026-11-25');
       expect(db.journal.snapshot(saved.tradeDate).signals).toEqual(saved.signals);
     } finally {
+      audit.close();
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('仅测试登记第 5 个实验，复用个股 A，改参数、重载、同名换版不接管任何原笔', async () => {
+    const db = new AppDatabase(':memory:');
+    const storage = new DatabaseSync(':memory:');
+    const extra: JournalExperiment = {
+      id: 'test-stock', version: '1', displayName: '测试观察', scope: 'fusion_high_avg_ref',
+      native: 'stock', parameters: { stopLoss: -.01 },
+    };
+    const injected = [...journalExperiments, extra];
+    const store = vi.spyOn(db, 'journal', 'get');
+    try {
+      expect(journalExperiments).toHaveLength(4);
+      expect(() => new LiveJournalStore(storage, [...injected, extra])).toThrow(/唯一/);
+      store.mockReturnValue(new LiveJournalStore(storage, injected));
+      const first = journalFixture(db, true);
+      await first.tick();
+      const state = await first.tick(60_000);
+      const journal = state.liveStrategyJournal!;
+      expect(journal.signals).toHaveLength(5);
+      expect(journal.signals.filter(s => s.symbol === '603986.SH')).toHaveLength(3);
+      const a = journal.positions.find(p => p.strategy === 'stock')!;
+      const fifth = journal.positions.find(p => p.strategy === extra.id)!;
+      expect(fifth).toMatchObject({ displayName: extra.displayName, version: '1', entryPrice: a.entryPrice });
+      expect(fifth.runId).not.toBe(a.runId);
+      expect(fifth.stopLossPrice).not.toBe(a.stopLossPrice);
+      expect(state.intradayBook!.signals).toHaveLength(2);
+      const control = new AppDatabase(':memory:');
+      try {
+        const baseline = journalFixture(control, true);
+        await baseline.tick();
+        await baseline.tick(60_000);
+        expect(first.dispatch.mock.calls).toEqual(baseline.dispatch.mock.calls);
+        expect(db.getFusionPositions()).toEqual(control.getFusionPositions());
+      } finally { control.close(); }
+      store.mockReturnValue(new LiveJournalStore(storage, injected));
+      expect((await first.tick(3000)).liveStrategyJournal!.positions).toContainEqual(fifth);
+      store.mockReturnValue(new LiveJournalStore(storage, [...journalExperiments, { ...extra, version: '2' }]));
+      const second = journalFixture(db, true, '2026-11-25');
+      await second.tick();
+      const upgraded = (await second.tick(60_000)).liveStrategyJournal!;
+      const versions = upgraded.positions.filter(p => p.strategy === extra.id);
+      expect(versions).toHaveLength(2);
+      expect(versions).toContainEqual(fifth);
+      const v2 = versions.find(p => p.version === '2')!;
+      expect(v2.runId).not.toBe(fifth.runId);
+      expect(v2.positionId).not.toBe(fifth.positionId);
+      expect(v2.displayName).toBe(fifth.displayName);
+      const stop = await second.tick(3000, .99);
+      expect(stop.liveStrategyJournal!.positions).toContainEqual(fifth);
+      expect(stop.liveStrategyJournal!.signals.map(s => s.runId)).toEqual([v2.runId, v2.runId]);
+      expect(stop.intradayBook!.signals).toHaveLength(0);
+      expect(second.dispatch.mock.calls.filter(([event]) => event.fusionMeta)).toHaveLength(0);
+    } finally {
+      store.mockRestore();
+      storage.close();
+      db.close();
+    }
+  });
+
+  it('10:00:18 写失败后退出，10:00:20 重启拒绝旧止损报价，恢复边界只记一次且新鲜快照正常退出', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'journal-restart-'));
+    const path = join(dir, 'isolated.db');
+    const date = '2026-11-24';
+    let db = new AppDatabase(path);
+    const audit = new DatabaseSync(path);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(shanghaiToTimestampMs(date, 10, 0, 20));
+    try {
+      const initial = journalFixture(db, true);
+      await initial.tick();
+      const saved = (await initial.tick(60_000)).liveStrategyJournal!;
+      expect(saved.warnings).toEqual([]);
+      audit.exec(`CREATE TRIGGER fail BEFORE UPDATE ON journal_runs WHEN NEW.strategy='stock-trail'
+        BEGIN SELECT RAISE(ABORT,'test'); END`);
+      const failed = await initial.tick(3000, .97);
+      expect(failed.liveStrategyJournal!.warnings.join()).toContain('写入失败');
+      expect(failed.intradayBook!.signals.filter(s => !s.fusionMeta.isEntry)).toHaveLength(2);
+      db.close();
+      audit.exec('DROP TRIGGER fail');
+      db = new AppDatabase(path);
+      expect(db.journal.snapshot(date).warnings.join()).toContain('上次持久化至 10:00:15，重启间隔未核验');
+      expect(db.journal.snapshot('2026-11-23').warnings).toEqual([]);
+      const recovered = journalFixture(db);
+      const old = (await recovered.tick(65_000, .97, false, 2000)).liveStrategyJournal!;
+      expect(old.signals).toEqual(saved.signals);
+      expect(old.positions).toEqual(saved.positions);
+      expect(old.summaries.every(s => s.reason?.includes('旧报价'))).toBe(true);
+      expect(old.warnings).toHaveLength(1);
+      expect(old.warnings[0]).not.toContain('帧');
+      expect((await recovered.tick(1000, .97, false, 3000)).liveStrategyJournal!.signals).toEqual(saved.signals);
+      const fresh = (await recovered.tick(1000, .97)).liveStrategyJournal!;
+      expect(fresh.positions.every(p => p.status === 'CLOSED')).toBe(true);
+      expect(fresh.signals.filter(s => !s.fusionMeta.isEntry)).toHaveLength(4);
+      expect(fresh.warnings).toEqual(old.warnings);
+      expect(audit.prepare("SELECT count(*) AS n FROM journal_events WHERE run='restart'").get()?.n).toBe(1);
+      db.close();
+      db = new AppDatabase(path);
+      const tomorrow = journalFixture(db, false, '2026-11-25');
+      expect((await tomorrow.tick()).liveStrategyJournal!.warnings).toEqual([]);
+      expect(db.journal.snapshot(date).warnings.filter(w => w.includes('重启间隔'))).toHaveLength(1);
+    } finally {
+      clock.mockRestore();
       audit.close();
       db.close();
       rmSync(dir, { recursive: true, force: true });

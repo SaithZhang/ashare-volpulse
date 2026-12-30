@@ -1,8 +1,9 @@
-import type { FusionTradeSide, ObservationStrategy, ReplayFusionSignal } from './types';
+import type { FusionTradeSide, ReplayFusionSignal } from './types';
 
 export interface JournalIdentity {
   runId: string;
-  strategy: ObservationStrategy;
+  /** 稳定的前向实验 ID，与回算选择器无关。 */
+  strategy: string;
   displayName?: string;
   version: string;
   symbol: string;

@@ -1,23 +1,37 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  DEFAULT_FUSION_STRATEGY_CONFIG, FusionStrategyEngine, resolveFusionSymbolStrategy,
+  DEFAULT_FUSION_STRATEGY_CONFIG, FusionStrategyEngine, resolveFusionSymbolStrategy, sanitizeFusionStrategyConfig,
   type FusionEvaluationBatchInput, type FusionSymbolEvaluationInput,
 } from '../../core/fusionStrategyEngine';
 import { getElapsedSecondsInMinute, getShanghaiParts, timestampToMinuteIndex } from '../../core/tradingClock';
-import type { FusionPositionRow, FusionStrategyConfig, ObservationStrategy, QuoteSnapshot } from '../../shared/types';
+import type { FusionPositionRow, FusionStrategyConfig, StockStrategy, QuoteSnapshot } from '../../shared/types';
 import type {
   JournalIdentity, JournalPosition, JournalSignal, JournalSummary, LiveStrategyJournal,
   ResetStrategyPositionRequest, ResetStrategyPositionResult,
 } from '../../shared/liveStrategyJournal';
 
-// 规则语义变更须升版，不能以新算法静默接管旧仓。参数调整由引擎锁定入场配置。
-const registry = [
-  { strategy: 'stock', displayName: 'A 原版', version: '1', kind: 'fusion_high_avg_ref' },
-  { strategy: 'stock-trail', displayName: 'A+#4249', version: '1', kind: 'fusion_high_avg_ref' },
-  { strategy: 'A', displayName: 'ETF A', version: '1', kind: 'etf_dual_t_mutex' },
-  { strategy: 'D', displayName: 'ETF D', version: '1', kind: 'etf_dual_t_mutex' },
-] as const;
+type Parameters = Partial<Omit<FusionStrategyConfig, 'stockStrategy' | 'etfStrategy' |
+  'stockStrategySince' | 'etfStrategySince' | 'enabled' | 'popupWindowEnabled' | 'etfReverseEnabled' | 'preset'>>;
+
+export type JournalExperiment = {
+  readonly id: string;
+  readonly displayName: string;
+  readonly version: string;
+} & (
+  | { scope: 'fusion_high_avg_ref'; native: StockStrategy; parameters?: Parameters }
+  | { scope: 'etf_dual_t_mutex'; native: 'A'; parameters?: Parameters }
+  // 原生 D 始终使用固定参数，不接受会被引擎忽略的覆盖。
+  | { scope: 'etf_dual_t_mutex'; native: 'D'; parameters?: never }
+);
+
+// 身份只看 id 和 version，不按名称或原生算法合并。规则或固定参数变更须升版。
+export const journalExperiments: readonly JournalExperiment[] = [
+  { id: 'stock', displayName: 'A 原版', version: '1', scope: 'fusion_high_avg_ref', native: 'stock' },
+  { id: 'stock-trail', displayName: 'A+#4249', version: '1', scope: 'fusion_high_avg_ref', native: 'stock-trail' },
+  { id: 'A', displayName: 'ETF A', version: '1', scope: 'etf_dual_t_mutex', native: 'A' },
+  { id: 'D', displayName: 'ETF D', version: '1', scope: 'etf_dual_t_mutex', native: 'D' },
+];
 
 export interface ReceivedFrame {
   quotes: ReadonlyMap<string, QuoteSnapshot>;
@@ -35,6 +49,7 @@ interface Checkpoint {
   resetAt?: number;
   lastGapMinute?: number;
   joinedMinute?: number;
+  resumedAt?: number;
   configId?: number;
 }
 
@@ -62,14 +77,15 @@ export function validReason(reason: unknown): reason is string {
   return typeof reason === 'string' && !!reason.trim() && reason.length <= 200;
 }
 
-function configFor(base: FusionStrategyConfig, strategy: ObservationStrategy): FusionStrategyConfig {
-  const stock = strategy === 'stock' || strategy === 'stock-trail';
-  return {
-    ...(strategy === 'D' ? DEFAULT_FUSION_STRATEGY_CONFIG : base),
+function configFor(base: FusionStrategyConfig, experiment: JournalExperiment): FusionStrategyConfig {
+  return sanitizeFusionStrategyConfig({
+    ...(experiment.native === 'D' ? DEFAULT_FUSION_STRATEGY_CONFIG : base),
+    ...experiment.parameters,
     enabled: true, popupWindowEnabled: false, etfReverseEnabled: base.etfReverseEnabled,
-    stockStrategy: stock ? strategy : 'stock', etfStrategy: stock ? 'A' : strategy,
+    stockStrategy: experiment.scope === 'fusion_high_avg_ref' ? experiment.native : 'stock',
+    etfStrategy: experiment.scope === 'etf_dual_t_mutex' ? experiment.native : 'A',
     stockStrategySince: undefined, etfStrategySince: undefined,
-  };
+  });
 }
 
 /** 与主提醒共用连接，独立表不参与行情滚动清理。每次从已提交的恢复点评估，异常不污染内存。 */
@@ -79,7 +95,19 @@ export class LiveJournalStore {
     start: number; end: number; count: number; quotes: Map<string, number>;
   }>();
 
-  constructor(private readonly db: DatabaseSync) {
+  private readonly openedAt = Date.now();
+  private previousWatermark?: number;
+  private subscriptionStart?: number;
+
+  constructor(private readonly db: DatabaseSync,
+    private readonly experiments: readonly JournalExperiment[] = journalExperiments) {
+    const identities = new Set<string>();
+    for (const { id, version, displayName } of experiments) {
+      const key = JSON.stringify([id, version]);
+      if (!id.trim() || !version.trim() || !displayName.trim() || identities.has(key))
+        throw new Error('前向实验 ID、版本和展示名不能为空，ID 与版本组合必须唯一');
+      identities.add(key);
+    }
     db.exec(`
       CREATE TABLE IF NOT EXISTS journal_runs (
         id TEXT PRIMARY KEY, symbol TEXT NOT NULL, strategy TEXT NOT NULL, version TEXT NOT NULL,
@@ -96,6 +124,8 @@ export class LiveJournalStore {
         WHERE kind IN ('OPEN','BLOCKED','CLOSED','RESET');
       CREATE INDEX IF NOT EXISTS journal_daily ON journal_events(trade_date,kind);
     `);
+    const watermark = db.prepare(`SELECT max(json_extract(state,'$.summary.observedAt')) AS at FROM journal_runs`).get()?.at;
+    if (typeof watermark === 'number') this.previousWatermark = watermark;
   }
 
   private transaction<T>(fn: () => T): T {
@@ -135,7 +165,10 @@ export class LiveJournalStore {
         getShanghaiParts(batch.timestampMs).dateStr !== date ||
         !['MORNING_SESSION', 'AFTERNOON_SESSION'].includes(batch.phase)) return;
     try {
+      // 使用调度器发起首轮请求的时间，不用收到响应的时间拦截本轮新鲜快照。
+      this.subscriptionStart ??= batch.timestampMs;
       this.commitFrame(batch, base, frame, date);
+      this.previousWatermark = undefined;
       this.pending.clear();
     } catch (error) {
       const gap = this.pending.get(date) ?? { start: at, end: at, count: 0, quotes: new Map<string, number>() };
@@ -153,6 +186,12 @@ export class LiveJournalStore {
   private commitFrame(batch: FusionEvaluationBatchInput, base: FusionStrategyConfig, frame: ReceivedFrame, date: string) {
     const at = frame.observedAt;
     this.transaction(() => {
+      if (this.previousWatermark && getShanghaiParts(this.previousWatermark).dateStr === date) {
+        this.db.prepare(`INSERT INTO journal_events(run,trade_date,recorded_at,kind,details)
+          VALUES('restart',?,?,'SKIP',?)`).run(date, at, JSON.stringify({
+            lastSavedAt: this.previousWatermark, resumedAt: this.subscriptionStart,
+          }));
+      }
       for (const [day, { start, end, count }] of this.pending) {
         this.db.prepare(`INSERT INTO journal_events(run,trade_date,recorded_at,kind,details)
           VALUES('storage',?,?,'SKIP',?)`).run(day, end, JSON.stringify({ start, end, count, reason: '写入失败' }));
@@ -177,8 +216,9 @@ export class LiveJournalStore {
           closed: bar, liveBar, market: batch.marketContext, ready: batch.entryDataReady,
           stale: batch.globalStale, tickAt: batch.timestampMs,
         })).lastInsertRowid);
-        for (const { kind, strategy, version, displayName } of registry) {
-          if (kind !== resolveFusionSymbolStrategy(symbol)) continue;
+        for (const experiment of this.experiments) {
+          if (experiment.scope !== resolveFusionSymbolStrategy(symbol)) continue;
+          const { id: strategy, version, displayName } = experiment;
           const old = runs.find(r => r.summary.symbol === symbol && r.summary.strategy === strategy &&
             r.summary.version === version);
           const identity: JournalIdentity = { runId: old?.summary.runId ?? randomUUID(), strategy, version, displayName, symbol, name };
@@ -196,7 +236,7 @@ export class LiveJournalStore {
             delete state.lastGapMinute;
             delete state.joinedMinute;
           }
-          const cfg = configFor(base, strategy);
+          const cfg = configFor(base, experiment);
           const json = JSON.stringify(state.row?.entryConfig ?? cfg);
           if (!configs.has(json)) {
             this.db.prepare('INSERT OR IGNORE INTO journal_configs(config) VALUES(?)').run(json);
@@ -205,7 +245,10 @@ export class LiveJournalStore {
           const changedConfig = state.configId !== configs.get(json);
           state.configId = configs.get(json);
           const minute = item.minuteIndex;
-          if (prev.status === 'PAUSED' && minute !== null) state.joinedMinute = minute;
+          if (prev.status === 'PAUSED' && minute !== null) {
+            state.joinedMinute = minute;
+            state.resumedAt = batch.timestampMs;
+          }
           const gap = minute === null ? 0 : Math.max(0, minute - (newDay ? -1 : prev.minuteIndex ?? -1) - 1);
           const lostThrough = this.pending.get(date)?.quotes.get(symbol);
           if (lostThrough) state.lastQuote = Math.max(state.lastQuote ?? 0, lostThrough);
@@ -217,6 +260,7 @@ export class LiveJournalStore {
               timestampToMinuteIndex(at) !== minute || timestampToMinuteIndex(quoteAt) !== minute ||
               quoteAt > at || at - quoteAt > 60_000 || quote.price !== item.price || !(quote.price > 0)
               ? '本轮快照缺失或未对齐'
+            : quoteAt < Math.max(this.subscriptionStart ?? 0, state.resumedAt ?? 0) ? '重启或重新加入前的旧报价'
             : state.lastQuote !== undefined && quoteAt < state.lastQuote ? '行情时间倒退' : null;
           if (!invalid && quoteAt === state.lastQuote) continue;
           let result: ReturnType<LiveJournalStore['evaluate']> | undefined;
@@ -329,6 +373,16 @@ export class LiveJournalStore {
       const { hour, minute, second } = getShanghaiParts(ms);
       return [hour, minute, second].map(n => String(n).padStart(2, '0')).join(':');
     };
+    const boundaries = this.db.prepare(`SELECT details FROM journal_events WHERE trade_date=? AND run='restart'
+      AND kind='SKIP' ORDER BY id`).all(tradeDate);
+    for (const row of boundaries) {
+      const { lastSavedAt, resumedAt } = JSON.parse(String(row.details));
+      warnings.push(`上次持久化至 ${time(lastSavedAt)}，重启间隔未核验（${time(resumedAt)} 恢复）`);
+    }
+    if (this.previousWatermark && getShanghaiParts(this.previousWatermark).dateStr === tradeDate &&
+        getShanghaiParts(this.subscriptionStart ?? this.openedAt).dateStr === tradeDate) {
+      warnings.push(`上次持久化至 ${time(this.previousWatermark)}，重启间隔未核验`);
+    }
     const gaps = this.db.prepare(`SELECT details FROM journal_events WHERE trade_date=? AND run='storage'
       AND kind='SKIP' ORDER BY id`).all(tradeDate);
     for (const row of gaps) {

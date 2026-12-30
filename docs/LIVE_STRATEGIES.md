@@ -8,11 +8,23 @@
 
 点「重置」，核对来源、标的、策略、开仓时间与价格，再点「确认重置此笔」。只中止这一笔跟踪，保留原记录，不生成平仓、不下单。主提醒重置会停止该笔后续退出提醒。改价、手工登记或缺原始标记的主仓仍在「自选股」管理。失败时先核对最新未平笔，再重新选择并确认。回放中不可重置。
 
-## 后续 AI 接入与隔离验证
+## 记录缺口与重启
 
-1. 先读项目规则和实施计划。在 `src/shared/types.ts` 扩展相应的股票或 ETF 策略标识，在 `src/core/fusionStrategyEngine.ts` 实现并测试规则，保持原策略默认值及旧仓开仓配置。
-2. 在 `src/main/storage/liveStrategyJournal.ts` 的 `registry` 登记策略、版本、适用品种，在 `configFor` 明确参数映射。规则语义变化要升版，禁止新算法接管旧笔。检查 `LiveJournalPanel.tsx` 的 `strategyName`。只加回放插件不会生成盘中记录。
-3. 用内存 SQLite 或临时目录构建独立的 `LiveJournalStore`，给 `record` 输入可控的行情与闭合分钟，用 `snapshot` 对照同股不同版本、重复帧、缺口、跨日、恢复及单笔重置。核验其他策略和主提醒不变、回放无写入。禁止连接日用库。运行 `npm run typecheck` 和 `npm test -- tests/renderer tests/shell/intradayTrades.test.ts`，另跑所改引擎和调度测试。
+写入失败后，进程还在运行时会暂存失败的起止时间、次数和报价时间。下一次成功提交时落一条缺口，不重放失败报价。如果恢复前退出，无法知道实际丢了几帧。同日重新打开已有记录时会提示“上次持久化至 …，重启间隔未核验”，首次成功提交时记下恢复边界。正常重启也会标记，不能据此断定丢帧。重启或恢复订阅前的旧报价不能产生买卖点。新的有效报价可立即触发原仓止损，即使还未收到新的闭合分钟。
+
+## 在同一原生框架内增加前向实验
+
+先读项目规则和实施计划。仅复用已有算法时，在 `src/main/storage/liveStrategyJournal.ts` 的 `journalExperiments` 增加一条定义即可。下面的示例仅用于隔离测试，默认列表仍为原四项。
+
+```ts
+{ id: 'test-stock', displayName: '测试观察', version: '1',
+  scope: 'fusion_high_avg_ref', native: 'stock', parameters: { stopLoss: -0.01 } }
+```
+
+- `id` 是稳定实验标识，`displayName` 随摘要、信号和持仓下发。不同 ID 可以复用同一算法。标的、ID、版本共同决定独立运行和恢复范围。相同 ID 与版本不可重复，改规则或固定参数须升版。保留旧定义可让旧版继续运行，移除旧定义会暂停该版，旧笔留存且不会交给新版。
+- 个股 `fusion_high_avg_ref` 可选 `stock` 或 `stock-trail`，ETF `etf_dual_t_mutex` 可选 `A` 或 `D`。个股和 ETF A 沿用当前设置，可用 `parameters` 覆盖已有原生参数，范围由引擎校验。原生 D 使用固定参数，禁止覆盖。做 T 开关、反 T 权限及共用大盘输入仍由调度器和原生引擎决定。
+- 实验 ID 独立于旧回算选择器，无需扩展 `ObservationStrategy` 或修改页面。只登记已有原生算法和数据参数，不执行外部 JS。新算法须先单独实现和验证。
+- 用 `new LiveJournalStore(临时SQLite连接, [...journalExperiments, 实验定义])` 注入测试项。只用内存或临时库。运行 `npm run typecheck`、`npm test -- tests/scheduler/pollingScheduler.test.ts -t 前向静默`、`npm test` 和 `npm run build`。核对同标的独立信号、主提醒基线、重载换版、失败后重启和新旧报价边界。
 
 ## 界面交接
 
