@@ -1,0 +1,44 @@
+.spc {
+  container: performance / inline-size;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  color: var(--text-primary);
+}
+.spc-line { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 5px 0; }
+.spc-line label { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
+.spc :is(select, input, button) {
+  min-width: 0; max-width: 100%; font: inherit; color: inherit;
+  border: 1px solid var(--border-subtle); border-radius: 4px;
+  background: #10161e; padding: 2px 6px; color-scheme: dark;
+}
+.spc input[type=number] { width: 88px; }
+.spc input[type=checkbox] { margin: 0; flex: none; }
+.spc :is(summary, select, button, input[type=checkbox]) { cursor: pointer; }
+.spc :is(button:hover, button[aria-pressed=true], .spc-submit) {
+  background: var(--color-flat-soft); border-color: #388bfd88; color: #99ccff;
+}
+.spc .spc-submit { margin-left: auto; padding-inline: 12px; }
+.spc button:disabled { opacity: .65; cursor: wait; }
+.spc summary { color: #79c0ff; }
+.spc p, .spc-note, .spc-line > span, .spc-head { margin: 3px 0; color: #a2afbe; }
+.spc .spc-warn, .spc [role=alert] { color: #edbd70; }
+.spc-grid {
+  display: grid; grid-template-columns: minmax(0, 2fr) repeat(5, minmax(0, 1fr));
+  align-items: center; gap: 4px; padding: 4px 6px; text-align: right; width: 100%;
+}
+.spc-grid > :first-child { text-align: left; }
+.spc button.spc-row {
+  background: transparent; padding: 5px 6px; border: 0;
+  border-top: 1px solid var(--border-subtle); border-radius: 0;
+}
+.spc button.spc-row:is(:hover, [aria-expanded=true]), .spc-detail { background: #388bfd15; }
+.spc-detail { padding: 6px; }
+.spc-list { max-height: 32vh; overflow: auto; user-select: text; }
+.spc-list > div { border-top: 1px solid var(--border-subtle); padding: 4px; }
+@container performance (max-width: 510px) {
+  .spc-grid { grid-template-columns: minmax(0, 1.6fr) repeat(4, minmax(0, 1fr)); }
+  .spc-grid > :nth-child(2) { display: none; }
+}
