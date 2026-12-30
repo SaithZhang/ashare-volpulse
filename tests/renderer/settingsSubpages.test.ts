@@ -144,6 +144,7 @@ function renderPanel(options: {
       onSaveBossKey: vi.fn(async () => {}),
       onKeepCurrentBossKey: vi.fn(async () => {}),
       onMonitorConfigUpdated: vi.fn(),
+      onStrategy: vi.fn(),
     })
   );
 }
@@ -181,9 +182,15 @@ describe('SettingsPanel subpages navigation, draft safety, and indicators', () =
 
     const thresholdsHtml = renderPanel({ activeSubPage: 'thresholds' });
     expect(thresholdsHtml).toContain('id="settings-panel-thresholds"');
-    expect(thresholdsHtml).toContain('aria-label="个股主提醒策略"');
-    expect(thresholdsHtml).toContain('A 原版</button>');
-    expect(thresholdsHtml).toContain('A+#4249</button>');
+    // 做 T 仅展示当前值并跳转，保留独立的置顶弹窗开关。
+    expect(thresholdsHtml).toContain('主提醒 · 做 T 关 · ETF 反 T 开');
+    expect(thresholdsHtml).toContain('股票默认 A 原版 · ETF 默认 A');
+    expect(thresholdsHtml).toMatch(/<button(?![^>]*disabled)[^>]*>策略配置 ›<\/button>/);
+    expect(thresholdsHtml).not.toContain('aria-label="个股主提醒策略"');
+    expect(thresholdsHtml).not.toMatch(/>(A 原版|A\+#4249|A 经典|D 12\.28|标准版|0\.1% 缓冲)<\/button>/);
+    expect(thresholdsHtml).not.toContain('启用自选标的做 T 实时监控');
+    expect(thresholdsHtml).not.toContain('ETF 启用反 T 卖开');
+    expect(thresholdsHtml).toContain('触发后立刻弹出独立置顶提醒窗');
     expect(thresholdsHtml).toContain('两市累计成交额里程碑');
     expect(thresholdsHtml).toContain('两市全天预测成交额阈值');
     expect(thresholdsHtml).toContain('指数点位与涨跌幅提醒');
