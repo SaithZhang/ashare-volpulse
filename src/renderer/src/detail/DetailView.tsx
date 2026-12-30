@@ -30,6 +30,7 @@ import {
   formatClockTime,
   formatPhaseLabel,
   formatPrice,
+  formatReplaySignal,
   formatProviderLabel,
   formatSignedPct,
   formatSignedTurnover,
@@ -97,10 +98,9 @@ export function DetailView() {
     useState<SettingsSubPage>(DEFAULT_SETTINGS_SUBPAGE);
   const [selectedSymbol, setSelectedSymbol] = useState<string>(MARKET_TOTAL_SYMBOL);
   const [sizes, setSizes] = useState(readSizes);
-  const showObservation = activeTab === 'chart' || testing;
   const [comparing, setComparing] = useState(() => new URLSearchParams(window.location.search).get('compare') === '1');
-  const compare = comparing && !!market && !market.status.replay && showObservation;
-  const observation = useObservation(market, showObservation && !compare && shell?.detailVisible === true);
+  const compare = comparing && !!market && !market.status.replay && testing;
+  const observation = useObservation(market, testing && !compare && shell?.detailVisible === true);
   const silent = observation.choice !== 'recorded' && !market?.status.replay;
   const [replayLaunchRequest, setReplayLaunchRequest] = useState<ReplayLaunchRequest | null>(null);
   const [pendingCleanupPromptSeq, setPendingCleanupPromptSeq] = useState<number>(0);
@@ -344,7 +344,6 @@ export function DetailView() {
   }, [market, selectedSymbol]);
 
   const handleJumpToChart = (symbol: string) => {
-    setComparing(false);
     setSelectedSymbol(symbol);
     setActiveTab('chart');
   };
@@ -464,6 +463,14 @@ export function DetailView() {
       : selectedSnapshot?.auctionTurnover ?? null;
 
   const replay = market?.status.replay?.active ? market.status.replay : null;
+  // 盘后看板仍展示实际记录。交互回放第 0 帧为竞价，第 1 帧才有首分钟。
+  const recorded = market?.intradayBook?.signals.filter(signal =>
+    signal.tradeDate === activeTradeDate &&
+    (!replay || (signal.tradeDate === replay.tradeDate && signal.minuteIndex + 1 <= replay.stepIndex))
+  ) ?? [];
+  const stockSelected = market?.watchlist.some(stock => stock.symbol === selectedSymbol);
+  const latest = (stockSelected ? recorded.filter(signal => signal.symbol === selectedSymbol) : recorded).at(-1);
+  const latestLabel = latest && formatReplaySignal(latest);
   const isReplayMode = market?.status.mode === 'REPLAY';
   const targetDegraded =
     selectedSymbol === MARKET_TOTAL_SYMBOL
@@ -604,7 +611,7 @@ export function DetailView() {
                 onManage={() => { loadWatchlist(); setActiveTab('watchlist'); }}
                 onToggle={() => setPage(page === '盯盘' ? '临时持仓' : '盯盘')}/> )}
           {testing && <small>独立试算 · 实际提醒按原账本模拟，历史回算与多策略对照不写入前向记录、不发提醒。</small>}
-          {showObservation && !market?.status.replay && (
+          {testing && !market?.status.replay && (
             <div className="observation-bar">
               <StrategyViewSwitch comparing={comparing} onChange={setComparing} disabled={!market}/>
               {monitorConfig?.fusionStrategy && <button type="button" className="btn btn-sm"
@@ -614,14 +621,14 @@ export function DetailView() {
                 {(!monitorConfig.alertsEnabled || !monitorConfig.fusionStrategy.enabled) && '（已暂停）'} ›
               </button>}
               {!market && <span>等待行情数据…</span>}
-              {market && !compare && <ObservationBar market={market} symbol={activeTab === 'chart' ? selectedSymbol : undefined}
+              {market && !compare && <ObservationBar market={market}
                 observation={observation} onSymbol={setSelectedSymbol} />}
             </div>
           )}
           {compare && <StrategyComparePanel key={selectedSymbol} market={market} symbol={selectedSymbol}
             visible={shell?.detailVisible === true}/>}
           {testing && !compare && <IntradayPanel sizes={sizes} setSizes={setSizes} market={observation.view} silent={silent} onJump={handleJumpToChart} />}
-          {activeTab === 'chart' && !compare && (
+          {activeTab === 'chart' && (
             <>
               <UpdateBanner
                 updateState={updateState}
@@ -663,7 +670,7 @@ export function DetailView() {
                   >
                     {stock.name}
                     {(['BUY', 'SELL'] as const).map(action =>
-                      observation.view?.intradayBook?.signals.some(s => s.symbol === stock.symbol &&
+                      recorded.some(s => s.symbol === stock.symbol &&
                         !s.fusionMeta.limitBlocked && s.fusionMeta.action === action) &&
                         <b key={action} className={action === 'BUY' ? 'tone-up' : 'tone-down'}> {action[0]}</b>
                     )}
@@ -686,6 +693,13 @@ export function DetailView() {
                         <span className={getSignedToneClass(currentChangePct)}>
                           {formatSignedPct(currentChangePct, 2)}
                         </span>
+                      </span>
+                    )}
+                    {latest && latestLabel && (
+                      <span className="muted-mono" title={latestLabel.reason}>
+                        最近实际提醒 · {!stockSelected && latest.name + ' '}
+                        <b style={{ color: latestLabel.color }}>{latestLabel.badge} {latestLabel.price}</b>
+                        {' · '}{latestLabel.time}
                       </span>
                     )}
                     {(pluginBadges?.bySymbol?.[selectedSymbol] ?? [])
@@ -819,10 +833,11 @@ export function DetailView() {
               {/* ECharts 上下联动双图 */}
               <section className="panel-card chart-panel-card">
                 <EnergyDualChart
-                  market={observation.view}
+                  market={market}
                   symbol={selectedSymbol}
-                  alerts={silent ? alerts.filter(a => a.eventType !== 'PLUGIN_SIGNAL') : alerts}
-                  pluginOverlay={silent ? null : pluginOverlays?.bySymbol?.[selectedSymbol] ?? null}
+                  alerts={alerts}
+                  fusionSignals={replay ? recorded : undefined}
+                  pluginOverlay={pluginOverlays?.bySymbol?.[selectedSymbol] ?? null}
                   slopeWindow={metrics?.slopeWindow ?? monitorConfig?.slopeWindow ?? 5}
                   expandThresholdPct={monitorConfig?.expandThresholdPct}
                   shrinkThresholdPct={monitorConfig?.shrinkThresholdPct}
@@ -894,7 +909,7 @@ export function DetailView() {
               onMarkRead={handleMarkAlertRead}
               onMarkAllRead={handleMarkAllAlertsRead}
               onSimulate={handleSimulate}
-              onJumpToChart={symbol => { observation.select('recorded'); handleJumpToChart(symbol); }}
+              onJumpToChart={handleJumpToChart}
             />
           )}
 
