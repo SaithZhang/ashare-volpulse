@@ -382,6 +382,7 @@ export class LiveJournalStore {
           let result: ReturnType<LiveJournalStore['evaluate']> | undefined;
           let calculationFailed = false;
           let v3Reason: string | undefined;
+          let consumedV3Bar = false;
           let fill: V3Fill | undefined;
           const previousV3Date = state.v3?.date;
           const prior = frame.previousCloseBar;
@@ -416,6 +417,9 @@ export class LiveJournalStore {
                   const evaluated = evaluateV3({ id: strategy, item, tradeDate: date, marketContext: frame.v3Market,
                     enabled: ready, etfReverseEnabled: base.etfReverseEnabled === true, state: state.v3, openPrice: quote.open, closedMinute,
                     previousCloseBar: frame.previousCloseBar });
+                  // 11:30、15:00 快照索引与前一帧相同，闭合分钟却继续推进。
+                  consumedV3Bar = evaluated.state.date === date && evaluated.state.minute === bar.minuteIndex &&
+                    (previousV3Date !== date || evaluated.state.minute > (state.v3?.minute ?? -1));
                   state.v3 = evaluated.state;
                   fill = evaluated.fill;
                   v3Reason = evaluated.reason;
@@ -458,7 +462,7 @@ export class LiveJournalStore {
             status: reason ? 'SKIPPED' : 'ACTIVE', reason, gaps: (newDay ? 0 : prev.gaps) + gap + (missed ? 1 : 0),
           };
           if (missed || calculationFailed || newDay || changedConfig || prev.minuteIndex !== minute || prev.reason !== reason ||
-              prev.status !== state.summary.status || event || (decision && !decision.skipped)) {
+              prev.status !== state.summary.status || event || consumedV3Bar || (decision && !decision.skipped)) {
             const checks = decision && { ...decision, config: undefined };
             this.append(state, date, at, reason ? 'SKIP' : 'DECISION',
               { minute, gap, missed: !!missed, joined: !old, reason, checks, v3: state.v3, status: state.summary.status }, input(),
