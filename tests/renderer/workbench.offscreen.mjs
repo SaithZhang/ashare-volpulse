@@ -28,8 +28,14 @@ try {
       todaySeries: Array.from({length:80}, (_,minuteIndex) => ({tradeDate, minuteIndex, price:1.2 + minuteIndex / 1000})),
       quote: { tradeDate, timestampMs:createdAt, price:1.26, prevClose:1.21, volumeShares:1000 }, prevSeries:[] }));
     const state = { status: { tradeDate, mode:'LIVE', lastUpdatedAt:createdAt }, marketTotal:{}, indices:[], watchlist,
-      intradayBook: {signals:[entry,exit], trades:[{entry}],gaps:[]},
-      liveStrategyJournal:{tradeDate, readOnly:false, positions, signals:[
+      fusion: { enabled:true, symbolStates:{}, positions:[
+        {symbol:'000001.SZ',name:'非自选',status:'OPEN',side:'REV',entryDate:'2025-01-02',entryPrice:15},
+        {symbol,name,status:'OPEN',side:'FWD',entryDate:tradeDate,entryPrice:1.2}
+      ]},
+      intradayBook: {signals:[entry,exit], trades:[{entry},
+        {entry:{...entry,id:69},canceled:true},{entry:{...entry,id:70},exit}],gaps:[]},
+      liveStrategyJournal:{tradeDate, readOnly:false, positions:[...positions,
+        {...positions[0],positionId:'old',status:'RESET',endAt:createdAt,endPrice:3}], signals:[
         ...Array.from({length:12}, (_,i) => ({ ...(i % 2 ? exit : entry), ...positions[0],
           positionId:'prior-' + Math.floor(i / 2), id:100+i, minuteIndex:10+i, createdAt:createdAt-(50-i)*60000 })),
         {...entry,...positions[0],id:90}], summaries:[],warnings:[]} };
@@ -58,7 +64,7 @@ try {
     window.check = async () => {
       await wait(() => el('.journal svg'), '分时未加载');
       const layout = () => {
-        for (const node of all('.detail-body,.journal,.journal > *')) {
+        for (const node of all('.detail-body,.journal,.journal > *,.position-list,.position-table,.position-detail,.position-row')) {
           if (node.scrollWidth > node.clientWidth + 1 || node.getBoundingClientRect().bottom > innerHeight)
             throw Error('越界 ' + innerWidth + ' ' + node.className);
         }
@@ -91,39 +97,95 @@ try {
       const search = el('[aria-label=筛选标的]');
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(search,'巨石');
       search.dispatchEvent(new Event('input',{bubbles:true}));
-      await wait(() => all('aside:first-child .desk-item').length === 1 && all('.desk-position').length === 5, '自选筛选干扰持仓');
+      await wait(() => all('aside:first-child .desk-item').length === 1 && all('.desk-position').length === 6, '自选筛选干扰持仓');
       await click('临时持仓');
-      await click('中止此笔');
-      await wait(() => button('确认中止此笔'), '主仓确认');
+      const records = () => all('.position-row');
+      const row = text => records().find(b => b.textContent.includes(text));
+      const filter = code => {
+        const select = el('[aria-label=持仓标的]');
+        select.value = code;
+        select.dispatchEvent(new Event('change',{bubbles:true}));
+      };
+      const confirm = async () => {
+        await click('中止此笔');
+        await wait(() => button('确认中止此笔'), '等待确认');
+      };
+      await wait(() => records().length === 6 && button('未平仓 6'), '未平仓总数');
+      if (el('.journal,aside[aria-label=自选与记录]') || button('中止此笔') || !row('非自选') ||
+          !row('2025-01-02') || !button('历史记录 3')) throw Error('未独立显示全部');
       layout();
-      await click('静默');
-      await wait(() => !button('确认中止此笔') && all('.desk-position').length === 4, '筛选未清理确认');
-      await click('中止此笔');
-      await wait(() => button('确认中止此笔'), '静默确认');
-      all('.desk-lanes button').find(b => b.textContent.includes('V3-BULL')).click();
-      await wait(() => !button('确认中止此笔'), '换版未清理确认');
-      await click('中止此笔');
-      await wait(() => button('确认中止此笔'), '等待二次确认');
-      el('aside:first-child .desk-item:nth-of-type(2)').click();
-      await wait(() => !button('确认中止此笔'), '换股未清理确认');
-      el('[aria-label=持仓筛选] input').click();
-      await wait(() => all('.desk-position').length === 0, '当前标的筛选');
-      el('[aria-label=持仓筛选] input').click();
-      await wait(() => el('.desk-position'), '恢复全部');
-      el('.desk-position .desk-item').click();
-      await wait(() => el('[data-signal="90"]'), '静默 D 未定位');
-      await click('中止此笔');
-      await click('确认中止此笔');
+      row('主提醒').click();
+      await confirm();
+      layout();
+      await click('静默观察');
+      await wait(() => !button('确认中止此笔') && records().length === 4, '角色未清理确认');
+      row('ETF D').click();
+      await confirm();
+      row('V3-BULL').click();
+      await wait(() => !button('确认中止此笔') && el('.position-detail').textContent.includes('V3-BULL'), '换版未清理确认');
+      await confirm();
+      filter('000001.SZ');
+      await wait(() => !button('确认中止此笔') && !records().length, '标的未清理确认');
+      await click('清除筛选');
+      await wait(() => records().length === 6, '清除筛选');
+      await click('历史记录 3');
+      await wait(() => row('记录缺口') && row('已中止') && row('已平仓'), '历史分类');
+      if (row('已中止').textContent.includes('元') || row('记录缺口').textContent.includes('元')) throw Error('虚构收益');
+      row('已平仓').click();
+      await click('盯盘定位 ›');
+      await wait(() => el('[data-signal="72"][aria-pressed=true]'), '历史平仓未定位');
+      await click('临时持仓');
+      await click('静默观察');
+      await wait(() => records().length === 4, '静默筛选');
+      row('ETF D').click();
+      await click('盯盘定位 ›');
+      await wait(located, '静默 D 未定位');
+      await click('临时持仓');
+      await click('静默观察');
+      await wait(() => records().length === 4, '静默筛选');
+      row('ETF D').click();
+      await confirm();
+      if (document.activeElement !== button('取消')) throw Error('确认默认焦点不安全');
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+      await wait(() => !button('确认中止此笔'), 'Esc 未取消');
+      await confirm();
+      await click('取消');
+      await wait(() => !button('确认中止此笔'), '取消失败');
+      await confirm();
+      events.onMarketStateUpdated({...state,status:{...state.status,tradeDate:'2025-01-02'}});
+      await wait(() => !button('确认中止此笔') && el('.position-list')?.textContent.includes('数据不全'), '换日或错日账本');
+      events.onMarketStateUpdated({...state});
+      await wait(() => records().length === 6, '恢复当日');
+      await click('静默观察');
+      await wait(() => records().length === 4, '换日重选静默');
+      row('ETF D').click();
+      await confirm();
+      const update = list => events.onMarketStateUpdated({...state, liveStrategyJournal:{...state.liveStrategyJournal,positions:list}});
+      update([{...positions[0],entryPrice:1.3}, ...positions.slice(1)]);
+      await wait(() => !button('确认中止此笔') && row('1.300'), '身份变化未清确认');
+      update([...positions,{...positions[0],symbol:'600176.SH'}]);
+      await wait(() => records().length === 5, '歧义数据');
+      filter(symbol);
+      await wait(() => records().length === 4, '按标的筛选');
+      row('ETF D').click();
+      await wait(() => button('中止此笔')?.disabled, '筛选绕过歧义');
+      update(positions);
+      await wait(() => button('中止此笔') && !button('中止此笔').disabled, '唯一身份恢复');
+      await confirm();
+      if (writes.length) throw Error('确认前发生写入');
+      const submit = button('确认中止此笔');
+      submit.click(); submit.click();
       await wait(() => writes.length === 1, '静默未发送');
       await click('主提醒');
-      await wait(() => all('.desk-position').length === 1, '主仓筛选');
-      await click('中止此笔');
+      await wait(() => records().length === 1, '主仓筛选');
+      records()[0].click();
+      await confirm();
       await click('确认中止此笔');
       await wait(() => writes.length === 2, '主仓未发送');
       await click('返回盯盘 ›');
-      await wait(() => el('[data-signal="71"]'), '上下文丢失');
+      await wait(() => el('[data-signal="71"][aria-pressed=true]'), '上下文丢失');
       await click('配置此标的 ›');
-      await wait(() => el('[aria-label=配置标的]')?.value === symbol, '未带标的到配置');
+      await wait(() => el('button[data-config-code][aria-pressed=true]')?.dataset.configCode === symbol, '未带标的到配置');
       const [[silent,s],[main,m]] = writes;
       if (writes.length !== 2 || silent !== 'resetStrategyPosition' || s.runId !== 'run-D' || s.positionId !== 'p-D' ||
         main !== 'resetMainStrategyPosition' || m.symbol !== symbol || m.entryId !== 71 || m.entryAt !== createdAt) throw Error(JSON.stringify(writes));
@@ -144,7 +206,8 @@ try {
       app.exit(0);
     }).catch(error => { console.error(error); app.exit(1); });
   `);
-  execFileSync(electron, ['--user-data-dir=' + join(root, 'isolated'), join(root, 'check.cjs')], { stdio:'inherit',timeout:30000 });
+  execFileSync(electron, ['--user-data-dir=' + join(root, 'isolated'), join(root, 'check.cjs')], { stdio:'inherit',timeout:30000,
+    env:{...process.env,HOME:root,TMPDIR:root+'/',CFFIXED_USER_HOME:root,XDG_CONFIG_HOME:root} });
   console.log('PASS 960×640 / 1180×780 · 双向定位、筛选、确认、IPC 身份、配置跳转');
 } finally {
   rmSync(root, { recursive:true, force:true });

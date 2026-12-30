@@ -291,3 +291,43 @@ describe('A 工作台边界', () => {
     expect(claimReset(rows, target, JSON.stringify(target), new Set())).toBe(false);
   });
 });
+
+describe('全宽临时持仓', () => {
+  const list = (market: MarketDashboardState) => renderToStaticMarkup(createElement(LiveJournalPanel, {
+    market, sizes: { stock: 200, etf: 5000 }, positions: true, selection: { symbol: '588000.SH', lane: '' },
+  }));
+  it('忽略外部选股，使用模拟数量和正确方向，缺价与待核成本不估值', () => {
+    const market = fixture();
+    const html = list(market);
+    for (const text of ['未平仓 2','历史记录 0','全部标的','200股','+30.00 元','-40.00 元','+0.59%','-0.79%'])
+      expect(html).toContain(text);
+    for (const text of ['自选与记录','desk-signals','中止此笔','当日分时与提示点']) expect(html).not.toContain(text);
+    market.liveStrategyJournal!.positions[0].basisUnknown = true;
+    expect(list(market)).not.toContain('-40.00 元');
+    expect(list(market)).toContain('跨日成本待核');
+    market.status.stale = true;
+    expect(list(market)).not.toContain(' 元');
+    market.liveStrategyJournal!.tradeDate = '2025-01-01';
+    expect(list(market)).toContain('数据不全');
+    expect(list(market)).toContain('未平仓 1');
+    market.status.replay = { active:true } as NonNullable<typeof market.status.replay>;
+    expect(list(market)).toBe('');
+  });
+
+  it('历史只读，区分缺口、中止和已平，定位平仓信号', () => {
+    const market = fixture();
+    market.intradayBook!.trades = [
+      { entry, canceled: true },
+      { entry: { ...entry, id: 22 }, canceled: true, resetAt: createdAt },
+      { entry: { ...entry, id: 23 }, exit: { ...entry, id: 24 } },
+    ];
+    Object.assign(market.liveStrategyJournal!.positions[0], { status:'RESET', endPrice:99 });
+    const history = journalRows(market, true);
+    expect(history.map(r => r.ended?.status)).toEqual(['记录缺口','已中止','已平仓','已中止']);
+    expect(history.every(r => !r.target)).toBe(true);
+    expect(history[2].signalId).toBe(24);
+    expect(history[3].ended?.price).toBeNull();
+    expect(render(market)).toContain('中止 1 笔');
+    expect(list(market)).toContain('历史记录 4');
+  });
+});
