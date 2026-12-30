@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { PerformanceResults, StrategyPerformanceCenter } from '../../src/renderer/src/detail/StrategyPerformanceCenter';
+import { performanceOptions, PerformanceResults, StrategyPerformanceCenter } from '../../src/renderer/src/detail/StrategyPerformanceCenter';
 import type { StrategyPerformanceReport } from '../../src/shared/strategyPerformance';
 import type { MarketDashboardState } from '../../src/shared/types';
 
@@ -14,7 +14,7 @@ function marketFixture() {
     liveStrategyJournal: {
       catalog: ['A', 'D', 'V3', 'V3-BULL', 'V3-Bear', 'stock', 'stock-trail'].map(strategyId => ({
         strategyId, version: '1', scope: strategyId.startsWith('stock') ? 'stock' : 'etf',
-        source: strategyId.startsWith('V3') ? '仅 588000.SH' : '原生',
+        source: '任意显示文案', symbols: strategyId.startsWith('V3') ? [symbol] : undefined,
       })),
       positions: [], summaries: [],
     },
@@ -51,6 +51,43 @@ describe('跨日成绩中心', () => {
     expect(render(m)).not.toContain('查询成绩');
     m.status.replay = {} as NonNullable<typeof m.status.replay>;
     expect(render(m)).toContain('回放期间不可查询');
+  });
+  it('目录使用结构化范围，实际历史记录可越过当前限制且按标的去重', () => {
+    const m = marketFixture();
+    const other = '510300.SH';
+    m.watchlist[0].symbol = other;
+    const catalog = m.liveStrategyJournal!.catalog!;
+    catalog[0].source = '仅 588000.SH';
+    catalog.push({ ...catalog[0], strategyId: '限定', symbols: [symbol] },
+      { ...catalog[0], strategyId: '退役', status: 'UNAVAILABLE' });
+    const before = performanceOptions(m, [], other);
+    expect(before.candidates.map(v => v.strategyId)).toEqual(['A', 'D']);
+    const old = { symbol: other, strategyId: 'V3', version: '1' };
+    const after = performanceOptions(m, [old, old, { ...old, ...baseline }, { ...old, strategyId: '退役' },
+      { symbol, strategyId: '其他标的', version: '1' }], other);
+    expect(after.defaults).toEqual(before.defaults);
+    expect(after.candidates.filter(v => v.historical).map(v => v.strategyId)).toEqual(['V3', '退役']);
+    expect(after.candidates).toHaveLength(4);
+  });
+  it('没有自选仍可查历史，已移出标的只默认选择有记录的版本', () => {
+    const m = marketFixture();
+    m.watchlist = [];
+    expect(render(m)).toContain('查历史标的与版本');
+    const old = { symbol, strategyId: 'D', version: '0' };
+    const only = performanceOptions(m, [old, old], '');
+    expect(only.symbols.get(symbol)).toBe('历史');
+    expect(only.preferred).toEqual({ strategyId: 'D', version: '0', historical: true });
+    expect(only.defaults).toEqual([]);
+    const mixed = performanceOptions(m, [old, { symbol, ...baseline }], symbol);
+    expect(mixed.defaults).toEqual([{ ...baseline, historical: false }]);
+    expect(mixed.preferred).toEqual(mixed.defaults[0]);
+  });
+  it('当前日志中已退役的版本标历史且不默认勾选', () => {
+    const m = marketFixture();
+    m.liveStrategyJournal!.summaries = [{ symbol, strategy: 'D', version: '0' }] as NonNullable<MarketDashboardState['liveStrategyJournal']>['summaries'];
+    const html = render(m);
+    expect(html).toContain('D @0 · 历史');
+    expect(html.match(/checked=""/g)).toHaveLength(3);
   });
   it('平仓日整笔与区间增量并列，费用、缺口、待核和回撤可见', () => {
     const html = results(report);

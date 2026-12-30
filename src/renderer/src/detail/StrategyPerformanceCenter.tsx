@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { classifySupportedSymbol, isExchangeFundSymbol } from '../../../shared/constants';
+import type { StrategyPerformanceIdentity } from '../../../shared/ipc';
 import type { MarketDashboardState } from '../../../shared/types';
 import type {
   PerformanceRow, PerformanceVersion, StrategyPerformanceQuery, StrategyPerformanceReport,
@@ -18,59 +19,108 @@ const stamp = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
 });
 
-function versionsFor(market: MarketDashboardState, symbol: string) {
-  const versions = new Map<string, PerformanceVersion>();
-  const journal = market.liveStrategyJournal;
-  const scope = isExchangeFundSymbol(symbol) ? 'etf' : 'stock';
-  function add(strategyId: string, version: string) {
-    const item = { strategyId, version };
-    versions.set(identity(item), item);
-  }
-  for (const item of journal?.catalog ?? []) {
-    if (item.scope !== scope || (item.strategyId.startsWith('V3') && symbol !== '588000.SH')) continue;
-    add(item.strategyId, item.version);
-  }
-  for (const item of [...journal?.summaries ?? [], ...journal?.positions ?? []]) {
-    if (item.symbol === symbol) add(item.strategy, item.version);
-  }
-  return [...versions.values()];
-}
+type Candidate = PerformanceVersion & { historical: boolean };
+const candidateLabel = (v: Candidate) => label(v) + (v.historical ? ' · 历史' : '');
+const versionOnly = ({ strategyId, version }: Candidate) => ({ strategyId, version });
 
-export function StrategyPerformanceCenter({ market }: { market: MarketDashboardState }) {
-  const [selected, select] = useState('');
-  const symbols = new Map<string, string>();
+export function performanceOptions(market: MarketDashboardState, history: StrategyPerformanceIdentity[], selected: string) {
   const journal = market.liveStrategyJournal;
-  for (const item of [...market.watchlist, ...journal?.summaries ?? [], ...journal?.positions ?? []]) {
+  const records = [...journal?.summaries ?? [], ...journal?.positions ?? [], ...journal?.signals ?? []];
+  const symbols = new Map<string, string>();
+  for (const item of [...market.watchlist, ...records]) {
     const type = classifySupportedSymbol(item.symbol);
     if (type === 'FUND' || type === 'STOCK') symbols.set(item.symbol, item.name);
   }
-  const symbol = symbols.has(selected) ? selected : symbols.has('588000.SH') ? '588000.SH' : [...symbols.keys()][0];
-  const date = market.status.tradeDate;
+  const current = new Set(symbols.keys());
+  for (const item of history) {
+    if (!current.has(item.symbol)) symbols.set(item.symbol, '历史');
+  }
+  const symbol = symbols.has(selected) ? selected : current.has('588000.SH') ? '588000.SH' : [...symbols.keys()][0];
+  const scope = isExchangeFundSymbol(symbol) ? 'etf' : 'stock';
+  const versions = new Map<string, Candidate>();
+  for (const item of journal?.catalog ?? []) {
+    if (item.status === 'UNAVAILABLE' || item.scope !== scope || (item.symbols && !item.symbols.includes(symbol))) continue;
+    versions.set(identity(item), { strategyId: item.strategyId, version: item.version, historical: false });
+  }
+  const observed = new Set<string>();
+  function record(strategyId: string, version: string) {
+    const key = identity({ strategyId, version });
+    observed.add(key);
+    if (!versions.has(key)) versions.set(key, { strategyId, version, historical: true });
+  }
+  for (const item of records) if (item.symbol === symbol) record(item.strategy, item.version);
+  const liveKeys = [...versions.keys()];
+  for (const item of history) if (item.symbol === symbol) record(item.strategyId, item.version);
+  // 已移除标的优先使用确有记录的基准，避免默认带入未参与过的当前版本。
+  const candidates = [...versions.values()];
+  const defaults = candidates.filter(v => !v.historical && (current.has(symbol) || observed.has(identity(v))));
+  const preferred = defaults.find(v => v.strategyId === (scope === 'etf' ? 'D' : 'stock') && v.version === '1')
+    ?? defaults[0] ?? candidates.find(v => observed.has(identity(v)));
+  return { symbols, symbol, candidates, defaults, preferred, liveKeys };
+}
+
+export function StrategyPerformanceCenter({ market }: { market: MarketDashboardState }) {
   if (market.status.replay) return <p>回放期间不可查询前向模拟成绩。</p>;
-  if (!date || !symbol) return <p>前向模拟暂无可查询标的或交易日尚未就绪。</p>;
-  const versions = versionsFor(market, symbol);
+  const date = market.status.tradeDate;
+  if (!date) return <p>前向模拟交易日尚未就绪。</p>;
+  return <Picker key={date} market={market} date={date}/>;
+}
+
+// 历史索引与成绩共用一个只读请求名额，切换或卸载不会启动排队任务。
+let pending = false;
+function Picker({ market, date }: { market: MarketDashboardState; date: string }) {
+  const [selected, select] = useState('');
+  const [history, setHistory] = useState<StrategyPerformanceIdentity[]>();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const active = useRef(true);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+  async function loadHistory() {
+    if (pending) return setError('上次查询尚未结束，请稍后重试');
+    pending = true;
+    setLoading(true);
+    setError('');
+    try {
+      const rows = await window.api.getStrategyPerformanceHistory();
+      if (active.current) setHistory(rows);
+    } catch {
+      if (active.current) setError('历史记录加载失败，仍可查询当前版本。');
+    } finally {
+      pending = false;
+      if (active.current) setLoading(false);
+    }
+  }
+  const { symbols, symbol, candidates, preferred, defaults, liveKeys } = performanceOptions(market, history ?? [], selected);
   return <section className="spc no-drag" aria-label="跨日策略成绩中心">
     <div className="spc-line">
       <strong>跨日成绩 · 前向模拟</strong>
-      <select aria-label="成绩标的" value={symbol} onChange={e => select(e.target.value)}>
+      {symbol && <select aria-label="成绩标的" value={symbol} onChange={e => select(e.target.value)}>
         {[...symbols].map(([id, name]) => <option key={id} value={id}>{id} {name}</option>)}
-      </select>
+      </select>}
+      {history ? <span>{history.length ? '已含历史标的与版本' : '暂无历史记录'}</span> :
+        <button type="button" disabled={loading} onClick={loadHistory}>
+          {loading ? '读取历史中…' : error ? '重试加载历史' : '查历史标的与版本'}
+        </button>}
       <span>只读 · 不含主提醒、历史回算或真实成交</span>
     </div>
-    {versions.length ? <Comparison key={JSON.stringify([date, symbol, versions])}
-      symbol={symbol} versions={versions} date={date}/> : <p>尚无适用的前向策略版本。</p>}
+    {error && <p role="alert">{error}</p>}
+    {symbol && preferred ? <Comparison key={JSON.stringify([symbol, liveKeys, defaults, preferred])}
+      symbol={symbol} versions={candidates} defaults={defaults} preferred={preferred} date={date}/>
+      : <p>暂无可查询的标的或前向策略版本。</p>}
   </section>;
 }
 
-// 切换标的或重新挂载期间，前一个只读请求仍可能占用工作线程。
-let pending = false;
-function Comparison({ symbol, versions, date }: { symbol: string; versions: PerformanceVersion[]; date: string }) {
+function Comparison({ symbol, versions, defaults, preferred, date }: {
+  symbol: string; versions: Candidate[]; defaults: Candidate[]; preferred: Candidate; date: string;
+}) {
   const fund = isExchangeFundSymbol(symbol);
-  const preferred = versions.find(v => v.strategyId === (fund ? 'D' : 'stock') && v.version === '1') ?? versions[0];
   const [baseline, setBaseline] = useState(identity(preferred));
-  const [chosen, setChosen] = useState(() => versions
+  const [chosen, setChosen] = useState(() => defaults
     .filter(v => symbol !== '588000.SH' || v.strategyId.startsWith('V3') || v === preferred).map(identity));
-  const [period, setPeriod] = useState<StrategyPerformanceQuery['period']>('5d');
+  const [period, setPeriod] = useState<StrategyPerformanceQuery['period']>(preferred.historical ? 'all' : '5d');
   const [report, setReport] = useState<StrategyPerformanceReport>();
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -102,8 +152,8 @@ function Comparison({ symbol, versions, date }: { symbol: string; versions: Perf
     if (ticks !== '') costs.slippageTicks = Number(ticks) as 0 | 1 | 2;
     const params: StrategyPerformanceQuery = {
       symbol, period, mode: data.get('mode') === 'native' ? 'native' : 'common',
-      versions: versions.filter(v => identity(v) === baseline || chosen.includes(identity(v))),
-      baseline: versions.find(v => identity(v) === baseline), costs,
+      versions: versions.filter(v => identity(v) === baseline || chosen.includes(identity(v))).map(versionOnly),
+      baseline: versionOnly(versions.find(v => identity(v) === baseline)!), costs,
       ...(period === 'custom' ? { startDate, endDate } : {}),
     };
     pending = true;
@@ -136,13 +186,13 @@ function Comparison({ symbol, versions, date }: { symbol: string; versions: Perf
           setBaseline(e.target.value);
           if (!chosen.includes(e.target.value)) setChosen([...chosen, e.target.value]);
         }}>
-          {versions.map(v => <option key={identity(v)} value={identity(v)}>{label(v)}</option>)}
+          {versions.map(v => <option key={identity(v)} value={identity(v)}>{candidateLabel(v)}</option>)}
         </select></label>
         {versions.map(v => identity(v) === baseline ? null : <label key={identity(v)}>
           <input type="checkbox" name="version" value={identity(v)}
             checked={chosen.includes(identity(v))} onChange={e => setChosen(e.target.checked
               ? [...chosen, identity(v)] : chosen.filter(id => id !== identity(v)))}/>
-          {label(v)}</label>)}
+          {candidateLabel(v)}</label>)}
       </div>
       <details>
         <summary>数量、费用与滑点 · 留空用引擎默认值，结果列出实取参数</summary>
