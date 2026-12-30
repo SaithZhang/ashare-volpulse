@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_FUSION_STRATEGY_CONFIG } from '../../src/core/fusionStrategyEngine';
 import { getShanghaiParts } from '../../src/core/tradingClock';
-import { inheritedSymbols, journalRule, strategyReadOnly, symbolStrategy } from '../../src/renderer/src/detail/StrategyCenter';
+import { configPositions, inheritedSymbols, journalRule, strategyReadOnly, symbolStrategy } from '../../src/renderer/src/detail/StrategyCenter';
 import type { JournalCatalogItem } from '../../src/shared/liveStrategyJournal';
 import type { MarketDashboardState, WatchlistItemRow } from '../../src/shared/types';
 
@@ -13,6 +13,28 @@ const item = (strategyId: string, version = '1') => ({
 } as JournalCatalogItem);
 
 describe('策略配置中心', () => {
+  it('列表合计跨日主仓和静默，手工改价不重复，变更只锁主仓', () => {
+    const { symbol } = row;
+    const tradeDate = '2026-12-30';
+    const state = {
+      status: { tradeDate },
+      intradayBook: { trades: [{ edited: true, entry: { symbol, tradeDate: '2026-12-29', fusionMeta: { etfStrategy: 'A' } } }], gaps: [] },
+      fusion: { positions: [{ symbol, status: 'OPEN' }, { symbol: '600000.SH', status: 'OPEN' }] },
+      liveStrategyJournal: { tradeDate, signals: [], positions: [
+        { symbol, status: 'OPEN', strategy: 'D', version: '1' }, { symbol, status: 'CLOSED' },
+      ] },
+    } as unknown as MarketDashboardState;
+    const result = configPositions(state);
+    expect(result.complete).toBe(true);
+    expect(result.counts.get(symbol)).toBe(2);
+    expect(result.counts.get('600000.SH')).toBe(1);
+    expect(result.lockedMain([symbol])).toBe('1 笔主提醒旧仓锁定。');
+    expect(configPositions({ ...state, liveStrategyJournal: undefined }).complete).toBe(false);
+    const missing = configPositions({ status: state.status } as MarketDashboardState);
+    expect(missing.complete).toBe(false);
+    expect(missing.lockedMain([symbol])).toContain('未知');
+  });
+
   it('全局 D、单只 A，不混用普通告警和单只做 T 开关', () => {
     expect(symbolStrategy(row, config)).toMatchObject({ next: 'A', override: 'A', enabled: false });
     for (const customThresholdsJson of [null, '{', '{"etfStrategy":"V3"}']) {

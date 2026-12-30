@@ -13,6 +13,7 @@ try {
   writeFileSync(join(root, 'fixture.jsx'), `
     import { createRoot } from 'react-dom/client';
     import '../../../src/renderer/src/styles/theme.css';
+    import { StrategyCenter } from '../../../src/renderer/src/detail/StrategyCenter';
     import { DetailView } from '../../../src/renderer/src/detail/DetailView';
     import { DEFAULT_FUSION_STRATEGY_CONFIG } from '../../../src/core/fusionStrategyEngine';
     import { getShanghaiParts } from '../../../src/core/tradingClock';
@@ -22,8 +23,10 @@ try {
       enabled: true, revision: 1, openCount: 0, status: 'ENABLED', score: { realized: 0, floating: 0, gaps: 0 } };
     const journal = { tradeDate: state.status.tradeDate, readOnly: false, monitorEnabled: true, positions: [],
       signals: [], summaries: [], warnings: [], catalog: [item] };
-    const mocks = { getShellState: shell, getMarketState: state, getMonitorConfig: { fusionStrategy: DEFAULT_FUSION_STRATEGY_CONFIG },
-      getWatchlist: [{ symbol: '588000.SH', name: '测试 ETF', customThresholdsJson: null }], getRecentAlerts: [] };
+    const mocks = { getShellState: shell, getMarketState: state, getMonitorConfig: { alertsEnabled: true, fusionStrategy: { ...DEFAULT_FUSION_STRATEGY_CONFIG, enabled: true } },
+      getWatchlist: [{ symbol: '588000.SH', name: '测试 ETF', customThresholdsJson: null },
+        ...Array.from({ length: 20 }, (_, i) => ({ symbol: (600000 + i) + '.SH', name: '股票' + i, customThresholdsJson: null })),
+        { symbol: '159915.SZ', name: '末行 ETF', customThresholdsJson: JSON.stringify({ etfStrategy: 'D' }) }], getRecentAlerts: [] };
     const events = {}, writes = [];
     window.api = new Proxy({}, { get(_, name) {
       if (name.startsWith('on')) return cb => { events[name] = cb; return () => {}; };
@@ -36,7 +39,8 @@ try {
         return mocks[name] ?? null;
       };
     }});
-    createRoot(document.getElementById('root')).render(<DetailView/>);
+    const root = createRoot(document.getElementById('root'));
+    root.render(<DetailView/>);
     const button = text => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === text);
     const wait = async (test, message) => {
       for (let i = 0; i < 100; i++) {
@@ -70,6 +74,37 @@ try {
       await click('标的配置');
       const single = () => document.querySelector('.sc [role=switch]');
       await wait(single, '没有单只开关');
+      const active = () => document.querySelector('button[data-config-code][aria-pressed=true]');
+      const search = document.querySelector('input[aria-label=查找标的]');
+      const find = value => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(search, value);
+        search.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      const list = document.querySelector('.sc-assets');
+      const picker = document.querySelector('.sc-picker');
+      if (!active().textContent.includes('账本未齐') || picker.offsetWidth < 210 || picker.offsetWidth > 240 ||
+          list.scrollHeight <= list.clientHeight || list.clientHeight < 110) throw Error('摘要列或缺账本状态异常');
+      find('末行');
+      await wait(() => active()?.dataset.configCode === '159915.SZ', '仍选中过滤前标的');
+      if (!single().ariaLabel.includes('159915') || !active().textContent.includes('单只指定') ||
+          active().querySelector('b').textContent !== 'D') throw Error('单只摘要与编辑器不一致');
+      active().click();
+      find('无此标的');
+      await wait(() => !active() && !single(), '空结果仍可编辑');
+      document.querySelector('[aria-label=清空查找]').click();
+      await wait(() => active()?.dataset.configCode === '159915.SZ' && list.scrollTop > 0, '清空未恢复选中与滚动');
+      search.focus();
+      events.onMarketStateUpdated({ ...state, liveStrategyJournal: journal, fusion: { positions: [] }, intradayBook: { signals: [], trades: [], gaps: [] } });
+      await wait(() => active()?.textContent.includes('跟踪中'), '行情未刷新');
+      if (active().dataset.configCode !== '159915.SZ' || document.activeElement !== search) throw Error('刷新丢失选择或焦点');
+      active().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+      await wait(() => active()?.dataset.configCode === '600019.SH', '方向键未切换');
+      find('588000');
+      await wait(() => active()?.dataset.configCode === '588000.SH', '代码筛选失败');
+      active().click();
+      find('');
+      await wait(() => list.children.length === 22, '未恢复列表');
+      if (writes.length) throw Error('切换时意外写入');
       single().click();
       await click('取消');
       await wait(() => !button('确认配置变更'), '取消后未消失');
@@ -97,6 +132,14 @@ try {
       if (writes.join() !== 'updateWatchlistItem,setJournalEnabled' || window.lastSwitch.revision !== 2 ||
           window.lastSwitch.strategyId !== 'V3' || window.lastSwitch.enabled !== false ||
           window.lastSwitch.tradeDate !== state.status.tradeDate) throw Error('静默变更范围错误');
+      const direct = replay => root.render(<main className="detail-body" style={{ height: '100%' }}>
+        <StrategyCenter focusEtf="159915.SZ" market={{ ...state, status: { ...state.status, replay } }}/>
+      </main>);
+      direct();
+      await wait(() => active()?.dataset.configCode === '159915.SZ' &&
+        active().getBoundingClientRect().bottom <= active().parentElement.getBoundingClientRect().bottom + 1, '直达未滚到末行');
+      direct({ active: true });
+      await wait(() => single()?.disabled && document.querySelector('.sc-editor select')?.disabled, '回放仍可写');
     };
   `);
   await build({ root, base: './', configFile: false, plugins: [react()], logLevel: 'error' });
@@ -114,7 +157,7 @@ try {
     }).catch(error => { console.error(error); app.exit(1); });
   `);
   execFileSync(electron, ['--user-data-dir=' + join(root, 'isolated'), join(root, 'check.cjs')], { stdio: 'inherit', timeout: 30000 });
-  console.log('PASS 两种尺寸设置纯跳转、取消、隐藏、重复点击与单只写入范围');
+  console.log('PASS 两种尺寸列表、搜索、键盘、刷新焦点、设置纯跳转、取消、隐藏、重复点击与单只写入范围');
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

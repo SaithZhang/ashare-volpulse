@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_FUSION_STRATEGY_CONFIG, resolveFusionSymbolStrategy } from '../../../core/fusionStrategyEngine';
 import { getShanghaiParts } from '../../../core/tradingClock';
 import type { JournalCatalogItem } from '../../../shared/liveStrategyJournal';
@@ -7,6 +7,7 @@ import { formatClockTime } from '../utils/format';
 export { strategyReadOnly } from './strategyWrites';
 import type { FusionStrategyConfig, MarketDashboardState, MonitorConfig, ObservationStrategy, WatchlistItemRow } from '../../../shared/types';
 import v3 from '../../../main/storage/journalV3.parameters.json';
+import { journalRows } from './LiveJournalPanel';
 import { JournalManager } from './JournalManager';
 import '../styles/strategyCenter.css';
 
@@ -33,6 +34,22 @@ export function symbolStrategy(row: WatchlistItemRow, cfg: FusionStrategyConfig)
   const next = etf ? override ?? cfg.etfStrategy ?? 'A' : cfg.stockStrategy ?? 'stock';
   const since = etf ? Math.max(raw.etfStrategySince ?? 0, override ? 0 : cfg.etfStrategySince ?? 0) : cfg.stockStrategySince;
   return { kind, etf, override, next, since, enabled: raw.fusionEnabled !== false };
+}
+
+export function configPositions(market: MarketDashboardState) {
+  const counts = new Map<string, number>();
+  const main = new Map<string, string>();
+  for (const p of journalRows(market)) {
+    counts.set(p.symbol, (counts.get(p.symbol) ?? 0) + 1);
+    if (p.lane.startsWith('main:')) main.set(p.symbol, p.strategy);
+  }
+  const mainReady = !market.status.replay && !!market.fusion && !!market.intradayBook && !market.intradayBook.gaps?.length;
+  const complete = mainReady && market.liveStrategyJournal?.tradeDate === market.status.tradeDate;
+  function lockedMain(symbols: string[]) {
+    const n = symbols.filter(code => main.has(code)).length;
+    return !mainReady && !n ? '主提醒旧仓数量未知。' : (mainReady ? '' : '至少 ') + n + ' 笔主提醒旧仓锁定。';
+  }
+  return { counts, main, mainReady, complete, lockedMain };
 }
 
 export function inheritedSymbols(rows: WatchlistItemRow[], cfg: FusionStrategyConfig, scope: 'stock' | 'etf') {
@@ -90,6 +107,17 @@ function StrategyEditor({ market, suggested, onSuggestionConsumed, focusEtf, onL
   const journal = market.liveStrategyJournal;
   const cfg = snapshot?.config.fusionStrategy;
 
+  const holdings = useMemo(() => configPositions(market), [market]);
+  const activeButton = useRef<HTMLButtonElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const query = filter.trim().toLowerCase();
+  const shown = snapshot?.rows.filter(r => (r.symbol + r.name).toLowerCase().includes(query)) ?? [];
+  // 搜索期间只允许操作可见项，清空时恢复上一次明确选择。
+  const row = shown.find(r => r.symbol === selected) ?? (query || !selected ? shown[0] : undefined);
+  useEffect(() => {
+    activeButton.current?.scrollIntoView({ block: 'nearest' });
+  }, [tab, row?.symbol, query, !!preview]);
+
   function globalPreview(choice: ObservationStrategy, { config, rows }: Snapshot) {
     const expectedFusion = config.fusionStrategy;
     if (!expectedFusion || !tradeDate || readOnly) return;
@@ -97,14 +125,12 @@ function StrategyEditor({ market, suggested, onSuggestionConsumed, focusEtf, onL
     const current = stock ? expectedFusion.stockStrategy ?? 'stock' : expectedFusion.etfStrategy ?? 'A';
     if (current === choice) return;
     const expectedInheritedSymbols = inheritedSymbols(rows, expectedFusion, stock ? 'stock' : 'etf');
-    const affectedSymbols = new Set(expectedInheritedSymbols);
-    const open = market.fusion?.positions.filter(p => p.status === 'OPEN' && affectedSymbols.has(p.symbol));
     const snapshot = { tradeDate, expectedFusion, expectedInheritedSymbols };
     setPreview({
       request: stock ? { ...snapshot, scope: 'stock', choice } : { ...snapshot, scope: 'etf', choice },
       description: (stock ? '股票默认' : 'ETF 默认') + ' · ' + names[current] + ' → ' + names[choice] +
         ' · 跟随默认的 ' + expectedInheritedSymbols.length + ' 只自选及以后新增标的生效，单只覆盖不变。' +
-        (open ? '其中 ' + open.length + ' 笔旧仓锁定。' : '旧仓数量未知。'),
+        holdings.lockedMain(expectedInheritedSymbols),
     });
   }
 
@@ -155,11 +181,10 @@ function StrategyEditor({ market, suggested, onSuggestionConsumed, focusEtf, onL
   if (!tradeDate) return <div role="status">交易日未确认，暂不可配置</div>;
   if (!cfg || !snapshot) return <div role="status">{message || '读取策略配置…'}
     {message && <button className="btn btn-sm" onClick={() => load()}>重试</button>}</div>;
-  const { config, rows } = snapshot;
+  const { config } = snapshot;
   const paused = !config.alertsEnabled || !cfg.enabled;
   const locked = readOnly || busy || stale || !!preview;
   const positions = market.fusion?.positions.filter(p => p.status === 'OPEN');
-  const shown = rows.filter(r => (r.symbol + r.name).toLowerCase().includes(filter.trim().toLowerCase()));
   const stock = cfg.stockStrategy ?? 'stock';
   const etf = cfg.etfStrategy ?? 'A';
   const versionButtons = (current: ObservationStrategy, options: ObservationStrategy[]) =>
@@ -167,11 +192,12 @@ function StrategyEditor({ market, suggested, onSuggestionConsumed, focusEtf, onL
       disabled={locked || current === choice} aria-pressed={current === choice} title={rule(choice, cfg)}
       onClick={() => globalPreview(choice, snapshot)}>{names[choice]}</button>);
 
-  const row = selected ? rows.find(r => r.symbol === selected) : rows[0];
   const s = row && symbolStrategy(row, cfg);
   const open = positions?.find(p => p.symbol === row?.symbol);
   const entry = open?.entryConfig;
   const old = entry && (s?.etf ? entry.etfStrategy ?? 'A' : entry.stockStrategy ?? 'stock');
+  const current = row && market.fusion?.symbolStates?.[row.symbol];
+  const currentVersion = old ? names[old] : current?.etfStrategy ? names[current.etfStrategy] : row && holdings.main.get(row.symbol);
   const applicable = journal?.tradeDate === tradeDate && row && s?.kind ? journal.catalog?.filter(item =>
     item.scope === (s.etf ? 'etf' : 'stock') && (!item.symbols || item.symbols.includes(row.symbol))) : undefined;
   const toggle = (label: string, value: boolean, change: StrategyChange, hint: string) =>
@@ -182,7 +208,7 @@ function StrategyEditor({ market, suggested, onSuggestionConsumed, focusEtf, onL
         })}>{value ? '已开启' : '已关闭'}</button></div>;
   const presetLabel = (value: string) => value === 'same_freq' ? '缓冲 0.1% · 等待 45 分钟' : '缓冲 0.2% · 等待 60 分钟';
 
-  return <section className="panel-card sc" aria-label="策略配置">
+  return <section className={'panel-card sc' + (tab === '标的配置' ? ' sc-symbol' : '')} aria-label="策略配置">
     <div className="sc-line">
       {tabs.map(name => <button key={name} className={'seg-btn' + (tab === name ? ' active' : '')}
         aria-pressed={name === tab} disabled={busy || !!preview} onClick={() => setTab(name)}>{name}</button>)}
@@ -197,24 +223,52 @@ function StrategyEditor({ market, suggested, onSuggestionConsumed, focusEtf, onL
       <button className="btn btn-sm" disabled={busy} onClick={submit}>{busy ? '保存中…' : 'request' in preview ? '确认主提醒变更' : '确认配置变更'}</button>
       <button className="btn btn-sm" disabled={busy} onClick={() => setPreview(undefined)}>取消</button>
     </div>}
-    {tab === '标的配置' && <>
-      <div className="sc-line">
-        <input className="text-input" aria-label="筛选自选" placeholder="代码或名称" value={filter} disabled={!!preview || busy}
-          onChange={e => setFilter(e.target.value)}/>
-        <select className="text-input" aria-label="配置标的" value={row?.symbol ?? ''} disabled={!!preview || busy}
-          onChange={e => { select(e.target.value); setFilter(''); }}>
-          {!row && <option value="">请选择自选标的</option>}
-          {row && !shown.includes(row) && <option value={row.symbol}>{row.name} {row.symbol}</option>}
-          {shown.map(r => <option key={r.symbol} value={r.symbol}>{r.name} {r.symbol}</option>)}
-        </select>
-        <span>{shown.length} 只匹配</span>
-        <button className="btn btn-sm" disabled={busy || !!preview} onClick={() => navigate('watchlist')}>自选管理 ›</button>
-      </div>
-      {!row || !s ? <small>{selected} 未在自选中，请选择自选标的</small> : !s.kind ? <small>该标的不适用做 T</small> : <>
+    {tab === '标的配置' && <div className="sc-split">
+      <aside className="sc-picker" aria-label="选择标的">
+        <header><strong>选择标的</strong><small>{shown.length} 只</small>
+          <button className="btn btn-sm" disabled={busy || !!preview} onClick={() => navigate('watchlist')}>自选管理 ›</button>
+        </header>
+        <div className="sc-search">
+          <input ref={searchInput} className="text-input" aria-label="查找标的" placeholder="名称或代码"
+            value={filter} disabled={!!preview || busy} onChange={e => setFilter(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'ArrowDown') { e.preventDefault(); activeButton.current?.focus(); }
+            }}/>
+          {filter && <button aria-label="清空查找" disabled={!!preview || busy}
+            onClick={() => { setFilter(''); searchInput.current?.focus(); }}>×</button>}
+        </div>
+        <div className="sc-assets">
+          {shown.map(r => {
+            const a = symbolStrategy(r, cfg);
+            const active = row === r;
+            const count = holdings.counts.get(r.symbol);
+            const stopped = paused || !a.enabled;
+            const status = count ? (holdings.complete ? '' : '至少 ') + count + ' 笔未平仓' :
+              !holdings.complete ? '账本未齐' : !stopped ? '跟踪中' : '';
+            return <button key={r.symbol} data-config-code={r.symbol} aria-pressed={active}
+              ref={active ? activeButton : undefined} disabled={busy || !!preview} tabIndex={active || !row ? 0 : -1}
+              onClick={() => select(r.symbol)} onKeyDown={e => {
+                if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+                e.preventDefault();
+                const next = e.key === 'ArrowDown' ? e.currentTarget.nextElementSibling : e.currentTarget.previousElementSibling;
+                if (next instanceof HTMLButtonElement) { next.focus(); next.click(); }
+              }}>
+              <span><strong title={r.name}>{r.name}</strong><b>{!a.kind ? '—' : a.etf ? a.next : names[a.next]}</b></span>
+              <small><span>{r.symbol}</span>{a.kind && (a.override ? '单只指定' : '继承默认')}</small>
+              <small>{a.kind ? [status, stopped && '已暂停'].filter(Boolean).join(' · ') : '不适用做 T'}</small>
+            </button>;
+          })}
+          {!shown.length && <p>无匹配标的</p>}
+        </div>
+      </aside>
+      <div className="sc-editor" key={row?.symbol} tabIndex={0} aria-label="标的设置">
+      {!row || !s ? <small>{query ? '请修改或清空查找' : selected + ' 未在自选中，请选择自选标的'}</small> :
+        !s.kind ? <small>该标的不适用做 T</small> : <>
         {toggle(row.name + ' ' + row.symbol + ' · 单只做 T', s.enabled,
           { symbol: row.symbol, fusionEnabled: !s.enabled }, '仅此标的。' + tracking)}
         <div className="sc-field">
-          <div><strong>主提醒 · 下笔 {names[s.next]}{paused || !s.enabled ? '（暂停）' : ''}</strong>
+          <div><strong>主提醒 · {paused || !s.enabled ? '已暂停' : currentVersion ?? (holdings.mainReady ? names[s.next] : '状态待同步')}
+              {' · 下一笔 '}{names[s.next]}</strong>
             <small>{s.override ? '单只指定' : '继承默认'} · {s.since ? '版本切换于 ' + getShanghaiParts(s.since).dateStr + ' ' + formatClockTime(s.since) : '未记录切换时间'}</small>
             <small>{rule(s.next, cfg)}</small>
           </div>
@@ -225,13 +279,13 @@ function StrategyEditor({ market, suggested, onSuggestionConsumed, focusEtf, onL
               setPreview({ request: { scope: 'symbol', tradeDate, expectedFusion: cfg, symbol: row.symbol,
                 expectedThresholdsJson: row.customThresholdsJson, choice: value || null },
                 description: row.name + ' ' + row.symbol + ' · ' + (s.override ? '单只 ' : '继承 ') + names[s.next] +
-                  ' → ' + (value ? '单只 ' + names[value] : '恢复继承 ' + names[etf]) + '，仅影响此标的。' });
+                  ' → ' + (value ? '单只 ' + names[value] : '恢复继承 ' + names[etf]) + '，仅影响此标的。' + holdings.lockedMain([row.symbol]) });
             }}>
             <option value="">继承 · {etf}</option><option value="A">单只 A</option><option value="D">单只 D</option>
           </select> : <button className="btn btn-sm" disabled={busy || !!preview} onClick={() => setTab('全局默认')}>股票统一设置 ›</button>}
         </div>
-        <div>主提醒旧仓 · {old && entry ? names[old] + ' · ' + rule(old, entry) : open || !positions ? '版本未知' : '无'}
-          {open && (paused || !s.enabled) && ' · 判断暂停'}</div>
+        <div>主提醒旧仓 · {old && entry ? names[old] + ' · ' + rule(old, entry) : holdings.main.get(row.symbol) ?? (holdings.mainReady ? '无' : '账本未齐')}
+          {holdings.main.has(row.symbol) && (paused || !s.enabled) && ' · 判断暂停'}</div>
         <strong>适用静默版本 · 仅模拟记录，开关在策略库调整</strong>
         {!applicable?.length ? <small>暂无适用版本或目录未同步</small> : applicable.map(item =>
           <small key={item.strategyId + item.version}>{item.displayName} v{item.version} · {item.status === 'UNAVAILABLE' ? '不可用' :
@@ -239,7 +293,8 @@ function StrategyEditor({ market, suggested, onSuggestionConsumed, focusEtf, onL
               p.strategy === item.strategyId && p.version === item.version && p.status === 'OPEN').length} 笔
             {(!s.enabled || !cfg.enabled) && ' · 判断暂停'}</small>)}
       </>}
-    </>}
+      </div>
+    </div>}
     {tab === '全局默认' && <>
       {toggle('做 T 总开关', cfg.enabled, { patch: { enabled: !cfg.enabled } }, '全部适用自选。' + tracking)}
       {toggle('ETF 反 T 卖开', cfg.etfReverseEnabled, { patch: { etfReverseEnabled: !cfg.etfReverseEnabled } },
