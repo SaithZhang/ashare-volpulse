@@ -51,7 +51,12 @@ try {
     };
     const click = async text => { await wait(() => button(text), text); button(text).click(); };
     window.check = async () => {
+      await click('盘中策略');
       await click('策略配置');
+      await wait(() => button('标的配置')?.ariaPressed === 'true' &&
+        document.querySelector('.sc-picker')?.offsetWidth >= 210 &&
+        document.querySelector('[data-config-code][aria-pressed=true]')?.dataset.configCode === '588000.SH',
+        '普通进入策略配置未默认显示标的左栏');
       await click('全局默认');
       for (const cancel of [true, false]) {
         await click('参数设置 ›');
@@ -132,6 +137,9 @@ try {
       if (writes.join() !== 'updateWatchlistItem,setJournalEnabled' || window.lastSwitch.revision !== 2 ||
           window.lastSwitch.strategyId !== 'V3' || window.lastSwitch.enabled !== false ||
           window.lastSwitch.tradeDate !== state.status.tradeDate) throw Error('静默变更范围错误');
+      root.render(<StrategyCenter key="suggestion" market={state} suggested="stock-trail" onSuggestionConsumed={() => {}}/>);
+      await wait(() => button('全局默认')?.ariaPressed === 'true' && button('确认主提醒变更'), '建议未进入全局预览');
+      await click('取消');
       const direct = replay => root.render(<main className="detail-body" style={{ height: '100%' }}>
         <StrategyCenter focusEtf="159915.SZ" market={{ ...state, status: { ...state.status, replay } }}/>
       </main>);

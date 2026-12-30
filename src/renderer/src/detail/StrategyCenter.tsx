@@ -17,6 +17,7 @@ type Props = {
   suggested?: ObservationStrategy;
   onSuggestionConsumed: () => void;
   focusEtf?: string;
+  initialTab?: typeof tabs[number];
   onLoaded: (config: MonitorConfig, rows: WatchlistItemRow[]) => void;
   navigate: (target: 'thresholds' | 'plugins' | 'watchlist') => void;
 };
@@ -87,17 +88,18 @@ export function journalRule(item: JournalCatalogItem, config: FusionStrategyConf
 }
 
 export function StrategyCenter(props: Props) {
-  const { market, focusEtf } = props;
-  return <StrategyEditor key={JSON.stringify([focusEtf, market.status.tradeDate, market.status.mode, strategyReadOnly(market)])} {...props}/>;
+  const { market, focusEtf, initialTab } = props;
+  return <StrategyEditor key={JSON.stringify([focusEtf, initialTab, market.status.tradeDate, market.status.mode, strategyReadOnly(market)])} {...props}/>;
 }
 
-function StrategyEditor({ market, suggested, onSuggestionConsumed, focusEtf, onLoaded, navigate }: Props) {
+function StrategyEditor({ market, suggested, onSuggestionConsumed, focusEtf, initialTab, onLoaded, navigate }: Props) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [preview, setPreview] = useState<Preview>();
   const [message, notify] = useState('');
   const [busy, setBusy] = useState(false);
   const [stale, setStale] = useState(false);
-  const [tab, setTab] = useState<typeof tabs[number]>(focusEtf ? '标的配置' : '全局默认');
+  const [tab, setTab] = useState<typeof tabs[number]>(
+    focusEtf ? '标的配置' : suggested ? '全局默认' : initialTab ?? '标的配置');
   const [selected, select] = useState(focusEtf ?? '');
   const [filter, setFilter] = useState('');
   const generation = useRef(0);

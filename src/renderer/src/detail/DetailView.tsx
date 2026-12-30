@@ -77,10 +77,12 @@ export function DetailView() {
   const [activeTab, setActiveTab] = useState<DetailTab>('chart');
   const [page, setPage] = useState<typeof strategyPages[number]>('盯盘');
   const [focusEtf, setFocusEtf] = useState('');
+  const [configTab, setConfigTab] = useState<'标的配置' | '全局默认'>('标的配置');
   const [suggested, setSuggested] = useState<ObservationStrategy>();
   const openConfig = (symbol = '', choice?: ObservationStrategy) => {
     setSuggested(choice);
     setFocusEtf(symbol);
+    setConfigTab(symbol ? '标的配置' : '全局默认');
     setPage('策略配置');
     setActiveTab('strategy');
   };
@@ -588,14 +590,14 @@ export function DetailView() {
           {activeTab === 'strategy' && <>
             <nav className="sc-nav" aria-label="盘中策略工作台">
               {strategyPages.map(name => <button key={name} aria-pressed={page === name}
-                className={'seg-btn' + (page === name ? ' active' : '')} onClick={() => { setFocusEtf(''); setSuggested(undefined); setPage(name); }}>{name}</button>)}
+                className={'seg-btn' + (page === name ? ' active' : '')} onClick={() => { setFocusEtf(''); setConfigTab('标的配置'); setSuggested(undefined); setPage(name); }}>{name}</button>)}
             </nav>
             {page !== '独立试算' && !market && <p>等待行情数据…</p>}
             {market && shell?.detailVisible && page === '跨日成绩' &&
               <Suspense fallback={<p>加载跨日成绩…</p>}><PerformanceCenter market={market} initialSymbol={desk.symbol}/></Suspense>}
             {market && shell?.detailVisible && page === '策略配置' &&
               <StrategyCenter key={JSON.stringify([market.status.tradeDate, market.status.mode, !!market.status.replay])}
-                market={market} focusEtf={focusEtf} suggested={suggested}
+                market={market} initialTab={configTab} focusEtf={focusEtf} suggested={suggested}
                 onSuggestionConsumed={() => setSuggested(undefined)} onLoaded={(config, rows) => { setMonitorConfig(config); setWatchlistRows(rows); }}
                 navigate={target => {
                   if (target === 'watchlist') { loadWatchlist(); setActiveTab(target); }
