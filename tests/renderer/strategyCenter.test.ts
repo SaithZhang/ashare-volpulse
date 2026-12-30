@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_FUSION_STRATEGY_CONFIG } from '../../src/core/fusionStrategyEngine';
 import { getShanghaiParts } from '../../src/core/tradingClock';
-import { journalRule, strategyReadOnly, symbolStrategy } from '../../src/renderer/src/detail/StrategyCenter';
+import { inheritedSymbols, journalRule, strategyReadOnly, symbolStrategy } from '../../src/renderer/src/detail/StrategyCenter';
 import type { JournalCatalogItem } from '../../src/shared/liveStrategyJournal';
-import type { MarketDashboardState } from '../../src/shared/types';
+import type { MarketDashboardState, WatchlistItemRow } from '../../src/shared/types';
 
 const config = { ...DEFAULT_FUSION_STRATEGY_CONFIG, etfStrategy: 'D', stockStrategy: 'stock-trail' } as const;
 const row = { symbol: '588000.SH', name: '测试', alertEnabled: false, sortOrder: 0,
@@ -19,6 +19,20 @@ describe('策略配置中心', () => {
       expect(symbolStrategy({ ...row, customThresholdsJson }, config)).toMatchObject({ next: 'D', override: null, enabled: true });
     }
     expect(symbolStrategy({ ...row, symbol: '600000.SH' }, config)).toMatchObject({ next: 'stock-trail', override: null });
+  });
+
+  it('按作用域冻结去重排序的继承集合，包含暂停标的，排除覆盖和不适用标的', () => {
+    const paused = { ...row, symbol: '159915.SZ', customThresholdsJson: '{"fusionEnabled":false}' };
+    const inherited = { ...row, customThresholdsJson: null };
+    const stock = { ...row, symbol: '600000.SH' };
+    const rows: WatchlistItemRow[] = [row, paused, paused, stock, stock, { ...row, symbol: '000001.SZ' }, { ...row, symbol: 'UNKNOWN' }];
+    const before = inheritedSymbols(rows, config, 'etf');
+    expect(before).toEqual(['159915.SZ']);
+    expect(inheritedSymbols(rows, config, 'stock')).toEqual(['000001.SZ', '600000.SH']);
+    rows[0] = inherited;
+    expect(inheritedSymbols(rows, config, 'etf')).toEqual(['159915.SZ', '588000.SH']);
+    expect(inheritedSymbols([inherited], config, 'etf')).not.toEqual(before);
+    expect(before).toEqual(['159915.SZ']);
   });
 
   it('当日盘后复盘模式与真实回放分离，历史日禁止修改', () => {

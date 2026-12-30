@@ -12,6 +12,7 @@ const names = { stock: 'A 原版', 'stock-trail': 'A+#4249', A: 'A 经典', D: '
 type Props = {
   market: MarketDashboardState;
   suggested?: ObservationStrategy;
+  onSuggestionConsumed: () => void;
   focusEtf?: string;
   onLoaded: (config: MonitorConfig, rows: WatchlistItemRow[]) => void;
   navigate: (target: 'thresholds' | 'plugins' | 'watchlist') => void;
@@ -32,6 +33,15 @@ export function symbolStrategy(row: WatchlistItemRow, cfg: FusionStrategyConfig)
   const override = etf && (raw.etfStrategy === 'A' || raw.etfStrategy === 'D') ? raw.etfStrategy : null;
   const next = etf ? override ?? cfg.etfStrategy ?? 'A' : cfg.stockStrategy ?? 'stock';
   return { kind, etf, override, next, enabled: raw.fusionEnabled !== false };
+}
+
+export function inheritedSymbols(rows: WatchlistItemRow[], cfg: FusionStrategyConfig, scope: 'stock' | 'etf') {
+  const symbols = new Set<string>();
+  for (const row of rows) {
+    const s = symbolStrategy(row, cfg);
+    if (s.kind && s.etf === (scope === 'etf') && !s.override) symbols.add(row.symbol);
+  }
+  return [...symbols].sort();
 }
 
 function rule(choice: ObservationStrategy, config: FusionStrategyConfig) {
@@ -59,7 +69,7 @@ export function journalRule(item: JournalCatalogItem, config: FusionStrategyConf
   return '此版本未提供参数摘要，请核对版本来源';
 }
 
-export function StrategyCenter({ market, suggested, focusEtf, onLoaded, navigate }: Props) {
+export function StrategyCenter({ market, suggested, onSuggestionConsumed, focusEtf, onLoaded, navigate }: Props) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [preview, setPreview] = useState<Preview>();
   const [message, notify] = useState('');
@@ -79,16 +89,14 @@ export function StrategyCenter({ market, suggested, focusEtf, onLoaded, navigate
     const stock = choice === 'stock' || choice === 'stock-trail';
     const current = stock ? expectedFusion.stockStrategy ?? 'stock' : expectedFusion.etfStrategy ?? 'A';
     if (current === choice) return;
-    const affected = rows.filter(row => {
-      const s = symbolStrategy(row, expectedFusion);
-      return s.kind && s.etf !== stock && !s.override;
-    });
-    const affectedSymbols = new Set(affected.map(r => r.symbol));
+    const expectedInheritedSymbols = inheritedSymbols(rows, expectedFusion, stock ? 'stock' : 'etf');
+    const affectedSymbols = new Set(expectedInheritedSymbols);
     const open = market.fusion?.positions.filter(p => p.status === 'OPEN' && affectedSymbols.has(p.symbol));
+    const snapshot = { tradeDate, expectedFusion, expectedInheritedSymbols };
     setPreview({
-      request: stock ? { tradeDate, expectedFusion, scope: 'stock', choice } : { tradeDate, expectedFusion, scope: 'etf', choice },
+      request: stock ? { ...snapshot, scope: 'stock', choice } : { ...snapshot, scope: 'etf', choice },
       description: (stock ? '股票默认' : 'ETF 默认') + ' · ' + names[current] + ' → ' + names[choice] +
-        ' · 跟随默认的 ' + affected.length + ' 只自选及以后新增标的生效，单只覆盖不变。' +
+        ' · 跟随默认的 ' + expectedInheritedSymbols.length + ' 只自选及以后新增标的生效，单只覆盖不变。' +
         (open ? '其中 ' + open.length + ' 笔旧仓锁定。' : '旧仓数量未知。'),
     });
   }
@@ -112,6 +120,8 @@ export function StrategyCenter({ market, suggested, focusEtf, onLoaded, navigate
     }
   }
   useEffect(() => {
+    // 仅首次进入时使用。读取尚未返回就隐藏窗口，也不应再次触发预览。
+    if (suggested) onSuggestionConsumed();
     void load(suggested);
     return () => { generation.current++; };
   }, []);

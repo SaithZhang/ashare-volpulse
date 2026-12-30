@@ -165,6 +165,7 @@ export function DetailView() {
   useEffect(() => {
     const applyShellState = (next: DesktopShellState, isInitial: boolean) => {
       setShell(next);
+      if (!next.detailVisible) setSuggested(undefined);
       setBossKeyFeedback(next.bossKeyStatus);
 
       if (isInitial || next.detailFocusSeq !== lastFocusSeqRef.current) {
@@ -583,7 +584,8 @@ export function DetailView() {
               <Suspense fallback={<p>加载跨日成绩…</p>}><PerformanceCenter market={market}/></Suspense>}
             {market && shell?.detailVisible && page === '策略配置' &&
               <StrategyCenter key={JSON.stringify([market.status.tradeDate, market.status.mode, !!market.status.replay])}
-                market={market} focusEtf={focusEtf} suggested={suggested} onLoaded={(config, rows) => { setMonitorConfig(config); setWatchlistRows(rows); }}
+                market={market} focusEtf={focusEtf} suggested={suggested}
+                onSuggestionConsumed={() => setSuggested(undefined)} onLoaded={(config, rows) => { setMonitorConfig(config); setWatchlistRows(rows); }}
                 navigate={target => {
                   if (target === 'watchlist') { loadWatchlist(); setActiveTab(target); }
                   else { setActiveSettingsSubPage(target); setActiveTab('settings'); }
