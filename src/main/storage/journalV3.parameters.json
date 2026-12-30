@@ -1,0 +1,101 @@
+{
+  "V3": {
+    "id": 24074,
+    "forward": {
+      "min_distance_bp": 10,
+      "max_distance_bp": 75,
+      "min_momentum_bp": 50,
+      "min_projection_yi": 5
+    },
+    "reverse": {
+      "min_distance_bp": 12,
+      "max_distance_bp": 135,
+      "min_momentum_bp": 15,
+      "min_projection_yi": 10
+    },
+    "volume": {
+      "reverse_min": 1.35,
+      "prior_max": 1,
+      "min_increase": 0.25,
+      "cap": 4
+    },
+    "exit": {
+      "vwap_buffer_bp": 30,
+      "grace": 30,
+      "confirmations": 5,
+      "trend_confirmations": 40,
+      "stop_bp": 175,
+      "reverse_drop_bp": 350,
+      "reverse_bounce_bp": 50,
+      "trail_activation_bp": 175,
+      "trail_wait": 40,
+      "trail_drawdown_bp": 200
+    }
+  },
+  "V3-BULL": {
+    "id": 2981,
+    "forward": {
+      "min_distance_bp": 10,
+      "max_distance_bp": 110,
+      "min_momentum_bp": 45,
+      "min_projection_yi": 5
+    },
+    "reverse": {
+      "min_distance_bp": 10,
+      "max_distance_bp": 120,
+      "min_momentum_bp": 18,
+      "min_projection_yi": 5
+    },
+    "volume": {
+      "reverse_min": 1.35,
+      "prior_max": 0.95,
+      "min_increase": 0.3,
+      "cap": 3.5
+    },
+    "exit": {
+      "vwap_buffer_bp": 30,
+      "grace": 30,
+      "confirmations": 4,
+      "trend_confirmations": 40,
+      "stop_bp": 150,
+      "reverse_drop_bp": 450,
+      "reverse_bounce_bp": 50,
+      "trail_activation_bp": 125,
+      "trail_wait": 30,
+      "trail_drawdown_bp": 250
+    }
+  },
+  "V3-Bear": {
+    "id": 28791,
+    "forward": {
+      "min_distance_bp": 6,
+      "max_distance_bp": 75,
+      "min_momentum_bp": 50,
+      "min_projection_yi": 15
+    },
+    "reverse": {
+      "min_distance_bp": 15,
+      "max_distance_bp": 150,
+      "min_momentum_bp": 15,
+      "min_projection_yi": 10
+    },
+    "volume": {
+      "reverse_min": 1.35,
+      "prior_max": 0.95,
+      "min_increase": 0.25,
+      "cap": 3.5
+    },
+    "exit": {
+      "vwap_buffer_bp": 25,
+      "grace": 30,
+      "confirmations": 6,
+      "trend_confirmations": 40,
+      "stop_bp": 150,
+      "reverse_drop_bp": 300,
+      "reverse_bounce_bp": 80,
+      "trail_activation_bp": 150,
+      "trail_wait": 30,
+      "trail_drawdown_bp": 250
+    }
+  }
+}
