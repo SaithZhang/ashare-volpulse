@@ -42,9 +42,11 @@ try {
     const mocks = { getShellState: shell, getMarketState: state, getMonitorConfig: { fusionStrategy: DEFAULT_FUSION_STRATEGY_CONFIG },
       getWatchlist: watchlist, getRecentAlerts: [] };
     const events = {}, writes = [];
+    let hides = 0;
     window.api = new Proxy({}, { get(_, name) {
       if (name.startsWith('on')) return cb => { events[name] = cb; return () => {}; };
       return async arg => {
+        if (name === 'hideDetail') { hides++; return; }
         if (/^(reset|apply|update|setJournal|clear|record)/.test(name)) { writes.push([name,arg]); return {ok:true,message:'ok'}; }
         return mocks[name] ?? null;
       };
@@ -114,6 +116,12 @@ try {
       if (el('.journal,aside[aria-label=自选与记录]') || button('中止此笔') || !row('非自选') ||
           !row('2025-01-02') || !button('历史记录 3')) throw Error('未独立显示全部');
       layout();
+      const escape = () => document.activeElement.dispatchEvent(
+        new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+      records()[0].focus();
+      escape();
+      if (hides !== 1) throw Error('无详情时拦截了全局 Esc');
+      hides = 0;
       row('主提醒').click();
       await confirm();
       layout();
@@ -146,11 +154,23 @@ try {
       row('ETF D').click();
       await confirm();
       if (document.activeElement !== button('取消')) throw Error('确认默认焦点不安全');
-      document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+      const original = row('ETF D');
+      escape();
       await wait(() => !button('确认中止此笔'), 'Esc 未取消');
+      const restored = document.activeElement === button('中止此笔') && original.ariaExpanded === 'true';
+      const first = hides;
+      escape();
+      await wait(() => !el('.position-detail') || hides > 0, '第二次 Esc 没有响应');
+      const collapsed = !el('.position-detail') && document.activeElement === original;
+      const second = hides;
+      escape();
+      if (!restored || !collapsed || first || second || hides !== 1 || writes.length)
+        throw Error(JSON.stringify({restored,collapsed,first,second,third:hides,writes}));
+      original.click();
       await confirm();
       await click('取消');
-      await wait(() => !button('确认中止此笔'), '取消失败');
+      await wait(() => !button('确认中止此笔') && document.activeElement === button('中止此笔'), '取消未还焦');
+      if (writes.length || hides !== 1) throw Error('取消误写或收起');
       await confirm();
       events.onMarketStateUpdated({...state,status:{...state.status,tradeDate:'2025-01-02'}});
       await wait(() => !button('确认中止此笔') && el('.position-list')?.textContent.includes('数据不全'), '换日或错日账本');

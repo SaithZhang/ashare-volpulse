@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { getShanghaiParts } from '../../../core/tradingClock';
 import { isExchangeFundSymbol } from '../../../shared/constants';
 import type { defaultSizes } from '../../../shared/intradayTrades';
@@ -31,6 +32,8 @@ export function PositionList({ market, sizes, rows, history, selection, choose, 
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const sent = useRef(new Set<string>());
+  const activeRow = useRef<HTMLButtonElement>(null);
+  const stopButton = useRef<HTMLButtonElement>(null);
   const table = useRef<HTMLDivElement>(null);
   const date = market.status.tradeDate;
   const j = market.liveStrategyJournal?.tradeDate === date ? market.liveStrategyJournal : undefined;
@@ -48,6 +51,11 @@ export function PositionList({ market, sizes, rows, history, selection, choose, 
     if (!hasDetail) setDetail('');
     if (!canReset) setConfirm('');
   }, [hasDetail, canReset]);
+  function cancelConfirmation() {
+    // 确认区卸载后，中止按钮才会重新挂载。
+    flushSync(() => setConfirm(''));
+    stopButton.current?.focus();
+  }
   function clear() {
     setDetail('');
     setConfirm('');
@@ -83,7 +91,13 @@ export function PositionList({ market, sizes, rows, history, selection, choose, 
   }
   const warnings = [...market.intradayBook?.gaps ?? [], ...j?.warnings ?? []];
   return <section className="position-list no-drag" aria-label="临时持仓" onKeyDown={e => {
-    if (e.key === 'Escape') { e.stopPropagation(); if (pending) setConfirm(''); else clear(); }
+    if (e.key !== 'Escape' || !active) return;
+    e.stopPropagation();
+    if (pending) cancelConfirmation();
+    else {
+      activeRow.current?.focus();
+      clear();
+    }
   }}>
     <header>
       <strong>临时持仓</strong>
@@ -120,7 +134,7 @@ export function PositionList({ market, sizes, rows, history, selection, choose, 
         const end = r.ended ? r.ended.status === '已平仓' ? r.ended.price : null : mark?.price;
         const gross = r.basisUnknown ? null : amount(r.price, end ?? null, r.reverse, qty);
         const pct = gross === null ? null : gross / (r.price * qty) * 100;
-        return <button className="position-grid position-row" key={r.key} aria-expanded={active === r}
+        return <button className="position-grid position-row" key={r.key} ref={active === r ? activeRow : null} aria-expanded={active === r}
           onClick={() => { clear(); if (active !== r) { choose(r.symbol, r.lane, r.key); setDetail(identity(r)); } }}>
           <span><b>{r.name}</b><small>{r.symbol} · {opened(r)}</small></span>
           <span><b>{r.strategy}</b><small>{role(r)}{r.manual ? ' · 手工或缺记录' : r.edited ? ' · 已改价' : ''}</small></span>
@@ -147,11 +161,11 @@ export function PositionList({ market, sizes, rows, history, selection, choose, 
         ' · ' + (markFor(market, active.symbol, active.lane)?.time ?? '缺价或陈旧')}
       <button className="btn btn-sm" onClick={() => { choose(active.symbol, active.lane, active.key); onToggle?.(); }}>盯盘定位 ›</button>
       {!target && !past && <small>请到主提醒手工管理核对跟踪。</small>}
-      {target && !pending && <button className="btn btn-sm" disabled={!canReset} onClick={() => setConfirm(detail)}>中止此笔</button>}
+      {target && !pending && <button ref={stopButton} className="btn btn-sm" disabled={!canReset} onClick={() => setConfirm(detail)}>中止此笔</button>}
       {target && !unique && '记录身份重复，无法中止'}
       {pending && <div className="journal-confirm" role="alert">
         确认中止 {active.symbol} · {active.strategy} · {opened(active)} 的跟踪？保留历史，不产生平仓信号，不下单。
-        <button className="btn btn-sm" autoFocus onClick={() => setConfirm('')}>取消</button>
+        <button className="btn btn-sm" autoFocus onClick={cancelConfirmation}>取消</button>
         <button className="btn btn-sm" onClick={reset}>确认中止此笔</button>
       </div>}
     </div>}
