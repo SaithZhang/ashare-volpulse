@@ -519,6 +519,10 @@ export function validatePluginManifest(raw: unknown):
     return { ok: false, error: '插件 supportsReplay 必须为布尔值' };
   }
   const supportsReplay = raw.supportsReplay ?? true;
+  const source = raw.replayEntrySource;
+  if (source !== undefined && (!supportsReplay || (source !== 'A' && source !== 'D'))) {
+    return { ok: false, error: 'replayEntrySource 仅支持回放时选择 A 或 D' };
+  }
 
   let subscribeAlerts: PluginAlertSubscription = 'none';
   if (raw.subscribeAlerts !== undefined) {
@@ -581,6 +585,7 @@ export function validatePluginManifest(raw: unknown):
       author,
       scope,
       supportsReplay,
+      ...(source ? { replayEntrySource: source } : {}),
       subscribeAlerts,
       allowAuctionSignals,
       scheduleIntervalSec,

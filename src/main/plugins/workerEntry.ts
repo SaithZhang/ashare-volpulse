@@ -1050,6 +1050,9 @@ async function handleRunReplayDay(
         dataDir: entry.dataDir,
         helpers,
         log: createScopedLogger(entry.id, emptySecrets, 'REPLAY'),
+        ...(entry.manifest.replayEntrySource
+          ? { replayEntry: deepFreeze(step.entries?.[entry.manifest.replayEntrySource]) }
+          : {}),
         phase: step.phase,
         isContinuousTrading: step.isContinuousTrading,
         stale: false,

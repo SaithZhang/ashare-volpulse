@@ -239,6 +239,11 @@ export interface PluginScheduleContext extends PluginBaseContext {
 }
 
 export interface PluginEvaluateContext extends PluginBaseContext {
+  /** 仅声明 replayEntrySource 的回放插件可见。只提供本帧正 T 开仓价与当时已知的回放缺口。 */
+  readonly replayEntry?: {
+    readonly buys: Readonly<Record<string, number>>;
+    readonly warnings: readonly string[];
+  };
   readonly phase: PluginMarketPhase;
   readonly isContinuousTrading: boolean;
   readonly stale: boolean;
@@ -378,6 +383,8 @@ export interface VolpulsePluginV1 {
   readonly author?: string;
   readonly scope?: readonly PluginScopeTarget[];
   readonly supportsReplay?: boolean;
+  /** 可选。跟随内置 ETF 策略的历史正 T 买点，不含反 T 回补、卖点、实盘记录或未来信号。 */
+  readonly replayEntrySource?: 'A' | 'D';
   readonly subscribeAlerts?: PluginAlertSubscription;
   readonly allowAuctionSignals?: boolean;
   readonly scheduleIntervalSec?: number;
@@ -417,6 +424,7 @@ export interface PluginHookCapabilities {
 }
 
 export interface PluginManifestSummary {
+  readonly replayEntrySource?: 'A' | 'D';
   readonly apiVersion: 1;
   readonly id: string;
   readonly name: string;

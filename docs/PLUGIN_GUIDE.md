@@ -82,6 +82,7 @@
 | `author` | 否 | 作者标识（≤ `48` 字符） |
 | `scope` | 否 | `Array<'market_total' \| 'indices' \| 'watchlist'>`，默认 `['watchlist']` |
 | `supportsReplay` | 否 | 是否允许参与复盘回放（默认 `true`；纯实盘外发/定时类插件应设为 `false`） |
+| `replayEntrySource` | 否 | 仅支持回放的插件可声明 `'A'` 或 `'D'`。仅在回放 `evaluate` 中获得 `ctx.replayEntry` |
 | `subscribeAlerts` | 否 | 实盘 `onAlert` 订阅范围：`'none'`（默认）\| `'self'`（仅本插件自身触发的 `PLUGIN_SIGNAL`）\| `'all'`（全系统实盘告警） |
 | `allowAuctionSignals` | 否 | 是否允许在 `09:25` 集合竞价阶段（`OPEN_AUCTION` / `AUCTION_GAP` 且具备有效竞价锚点时）派发本插件信号（默认 `false`） |
 | `scheduleIntervalSec` | 否 | 实盘 `onSchedule` 定时周期（秒，最小 `5`） |
@@ -137,6 +138,8 @@ configSchema: {
 - **`ctx.store`（实例持久态）**：按 `(pluginId, mode)` 隔离，**跨交易日保留**直至停用/重载/重启，适合在 `onInit` / `onSchedule` 中缓存跨日有效数据（如本地持仓表、累计统计）。
 
 ### 5.2 实盘与复盘回放的边界说明（分钟级近似回测）
+声明 `replayEntrySource` 后，`ctx.replayEntry.buys[symbol]` 只在指定 ETF 策略当帧出现可开仓的正 T 买点时给出触发价。反 T 回补、受阻开仓、卖点及未来帧均排除。`ctx.replayEntry.warnings` 仅列出截至本帧已知的回放缺口。策略按历史行情独立重演，保留其跨日仓和互斥规则，插件退出不改变后续开仓。参见 [狼大二冲示例](../examples/plugins/wolf-retest.js)。
+
 回放是**「同一份 `evaluate` 代码的分钟级近似回测」**，与实盘存在以下 3 项已知差异：
 1. **评估频次与价格粒度**：实盘盘中约每 `3` 秒评估一次（`elapsedSeconds ∈ [0, 59]`）；回放每分钟仅评估 `1` 次（取该分钟收盘价，`elapsedSeconds = 60`）。
 2. **外部异步能力差异**：回放绝不调用 `onSchedule`、`onAlert` 与 `onDispose`，且 `ctx.secrets` 恒为 `{}`。

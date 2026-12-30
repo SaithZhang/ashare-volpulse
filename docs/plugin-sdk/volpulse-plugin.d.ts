@@ -366,6 +366,11 @@ export interface PluginScheduleContext extends PluginBaseContext {
  * - 为降低密钥意外暴露面，evaluate 不提供 secrets 字段
  */
 export interface PluginEvaluateContext extends PluginBaseContext {
+  /** 仅声明 replayEntrySource 的回放插件可见。只提供本帧正 T 开仓价与当时已知的回放缺口。 */
+  readonly replayEntry?: {
+    readonly buys: Readonly<Record<string, number>>;
+    readonly warnings: readonly string[];
+  };
   readonly phase: PluginMarketPhase;
   /** 是否处于连续竞价阶段（MORNING_SESSION | AFTERNOON_SESSION） */
   readonly isContinuousTrading: boolean;
@@ -568,6 +573,8 @@ export interface VolpulsePluginV1 {
   readonly scope?: readonly PluginScopeTarget[];
   /** 是否允许参与复盘回放（默认 true；纯实盘外发类插件请设为 false） */
   readonly supportsReplay?: boolean;
+  /** 可选。跟随内置 ETF 策略的历史正 T 买点，不含反 T 回补、卖点、实盘记录或未来信号。 */
+  readonly replayEntrySource?: 'A' | 'D';
   /**
    * 实盘告警事件订阅模式（仅 LIVE，REPLAY 永不触发 onAlert）：
    * - 'none'（默认）：不接收 onAlert

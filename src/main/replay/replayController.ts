@@ -1081,9 +1081,19 @@ export class InteractiveReplayController {
     const selectedSet = new Set(selectedPluginIds);
 
     const plugins: WorkerReplayPluginSpec[] = [];
+    const entryEngines = new Map<'A' | 'D', StrategyReplay>();
     for (const item of snap.plugins) {
       if (!selectedSet.has(item.id) || item.status === 'MODIFIED_PENDING_CONFIRM' ||
           !item.manifest?.supportsReplay || !item.manifest.hooks.evaluate) continue;
+      // 仅按需重演。复用原策略的互斥、隔夜和开仓守卫，不让插件退出反向改变买点。
+      const source = item.manifest.replayEntrySource;
+      if (source && !entryEngines.has(source)) {
+        const key = 'plugin-entry:' + source;
+        const engine = this.comparisons.get(key) ?? new StrategyReplay(this.db);
+        this.comparisons.set(key, engine);
+        engine.load(tradeDate, liveConfig.fusionStrategy, source, mode === 'compare-live' ? frames.length - 1 : undefined);
+        entryEngines.set(source, engine);
+      }
       const overrideCfg = mode === 'compare-live' ? undefined : this.pluginConfigOverrides[item.id];
       const effectiveCfg = sanitizeConfigValues(
         item.manifest.configSchema,
@@ -1165,9 +1175,20 @@ export class InteractiveReplayController {
           degraded: item.degraded,
         };
       }
+      const entries: WorkerReplayStepFrameInput['entries'] = {};
+      for (const [source, engine] of entryEngines) {
+        const { signals, warnings } = engine.visible(f.stepIndex);
+        const buys: Record<string, number> = {};
+        for (const { minuteIndex, symbol, fusionMeta: meta } of signals) {
+          if (minuteIndex + 1 === f.stepIndex && meta.isEntry && meta.tradeSide === 'FWD' &&
+              meta.action === 'BUY' && !meta.limitBlocked) buys[symbol] = meta.triggerPrice;
+        }
+        entries[source] = { buys, warnings };
+      }
       const phase = f.state.status.phase;
       const isContinuousTrading = phase === 'MORNING_SESSION' || phase === 'AFTERNOON_SESSION';
       return {
+        ...(entryEngines.size ? { entries } : {}),
         stepIndex: f.stepIndex,
         minuteIndex: f.stepIndex === 0 ? null : f.stepIndex - 1,
         phase,

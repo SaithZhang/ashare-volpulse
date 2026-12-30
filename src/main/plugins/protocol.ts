@@ -3,6 +3,7 @@ import type {
   PluginBarPoint,
   PluginConfigValues,
   PluginEnergyMetricsView,
+  PluginEvaluateContext,
   PluginLogEntry,
   PluginManifestSummary,
   PluginMarketPhase,
@@ -115,6 +116,7 @@ export interface WorkerReplaySymbolDayData {
 }
 
 export interface WorkerReplayStepFrameInput {
+  readonly entries?: Partial<Record<'A' | 'D', PluginEvaluateContext['replayEntry']>>;
   readonly stepIndex: number;
   readonly minuteIndex: number | null;
   readonly phase: PluginMarketPhase;
