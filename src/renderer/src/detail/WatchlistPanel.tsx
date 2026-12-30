@@ -32,6 +32,7 @@ const CORE_INDEX_SYMBOL_SET = new Set<string>(MONITORED_INDEX_SYMBOLS);
 const OPTIONAL_INDEX_SYMBOL_SET = new Set<string>(OPTIONAL_INDEX_SYMBOLS);
 
 export interface WatchlistPanelProps {
+  onStrategy: (symbol: string) => void;
   watchlistRows: readonly WatchlistItemRow[];
   market: MarketDashboardState | null;
   globalConfig: MonitorConfig | null;
@@ -150,6 +151,7 @@ export function validateAndBuildWatchlistThresholdPayload(
 }
 
 export function WatchlistPanel({
+  onStrategy,
   watchlistRows,
   market,
   globalConfig,
@@ -318,16 +320,6 @@ export function WatchlistPanel({
     try {
       const next = await window.api.updateWatchlistItem({ symbol, alertEnabled });
       onWatchlistChanged(next);
-    } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleEtfStrategy = async (symbol: string, value: string) => {
-    setErrorMsg(null);
-    try {
-      const etfStrategy = value === 'A' || value === 'D' ? value : null;
-      onWatchlistChanged(await window.api.updateWatchlistItem({ symbol, etfStrategy }));
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     }
@@ -602,17 +594,10 @@ export function WatchlistPanel({
                     <span className={`badge badge-compact badge-${badge.tone}`}>{badge.label}</span>
                     {isEtfSym ? (
                       <>
-                        <select
-                          className="wl-etf-strategy"
-                          aria-label={row.symbol + ' 做 T 策略'}
-                          title="下一笔使用所选策略。A 要求近三分钟贴线，D 采用 12.28 互斥版。"
-                          value={parsedOv.etfStrategy ?? ''}
-                          onChange={(e) => void handleEtfStrategy(row.symbol, e.target.value)}
-                        >
-                          <option value="">默认 · {defaultChoice}</option>
-                          <option value="A">A 经典</option>
-                          <option value="D">D 12.28</option>
-                        </select>
+                        <button className="btn btn-sm" aria-label={row.symbol + ' 做 T 策略'}
+                          title="前往策略配置预览下笔版本" onClick={() => onStrategy(row.symbol)}>
+                          {parsedOv.etfStrategy ? '单只' : '默认'} · {selected} ›
+                        </button>
                         {current && current !== selected && (
                           <span className="badge badge-compact badge-warn">
                             本笔 {current} → 下笔 {selected}

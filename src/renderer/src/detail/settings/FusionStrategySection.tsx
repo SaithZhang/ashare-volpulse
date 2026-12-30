@@ -1,23 +1,23 @@
 import { useState } from 'react';
 import {
   DEFAULT_FUSION_STRATEGY_CONFIG,
-  getFusionPresetConfig,
 } from '../../../../core/fusionStrategyEngine';
 import type {
   FusionStrategyConfig,
   FusionStrategyPreset,
   FusionTradeSide,
-  MonitorConfig,
+  MonitorConfig, MonitorPatch, ObservationStrategy,
 } from '../../../../shared/types';
 
 export interface FusionStrategySectionProps {
   monitorConfig: MonitorConfig | null;
   savingMonitor: boolean;
-  onApplyMonitorPatch: (patch: Partial<MonitorConfig>) => Promise<void>;
+  onStrategy?: (choice: ObservationStrategy) => void;
+  onApplyMonitorPatch: (patch: MonitorPatch) => Promise<void>;
 }
 
 export function StockStrategySelector({
-  monitorConfig, savingMonitor, onApplyMonitorPatch,
+  monitorConfig, savingMonitor, onStrategy,
 }: FusionStrategySectionProps) {
   const cfg = monitorConfig?.fusionStrategy;
   const selected = cfg?.stockStrategy ?? 'stock';
@@ -25,7 +25,7 @@ export function StockStrategySelector({
     <div className="setting-row">
       <div>
         <div className="setting-label">个股主提醒策略</div>
-        <div className="setting-desc">选中即保存。下一根收完的分钟线起，新开仓用所选策略，已在跟踪的按原策略退出。
+        <div className="setting-desc">点击前往策略配置，确认后保存。下一根收完的分钟线起，新开仓用所选策略，已在跟踪的按原策略退出。
           <br/>A+#4249 只增加高点回落止盈，买点和其余卖出规则不变。ETF 与静默对照独立。
         </div>
       </div>
@@ -34,7 +34,7 @@ export function StockStrategySelector({
           <button key={choice} type="button" disabled={savingMonitor || !cfg}
             aria-pressed={selected === choice} className={selected === choice ? 'seg-btn active' : 'seg-btn'}
             onClick={() => {
-              if (cfg && selected !== choice) void onApplyMonitorPatch({ fusionStrategy: { ...cfg, stockStrategy: choice } });
+              if (cfg && selected !== choice) onStrategy?.(choice);
             }}>{choice === 'stock' ? 'A 原版' : 'A+#4249'}</button>
         )}
       </div>
@@ -48,7 +48,7 @@ export function StockStrategySelector({
 export function FusionStrategySection({
   monitorConfig,
   savingMonitor,
-  onApplyMonitorPatch,
+  onApplyMonitorPatch, onStrategy,
 }: FusionStrategySectionProps) {
   const cfg: FusionStrategyConfig =
     monitorConfig?.fusionStrategy ?? DEFAULT_FUSION_STRATEGY_CONFIG;
@@ -56,23 +56,7 @@ export function FusionStrategySection({
   const [simBusy, setSimBusy] = useState(false);
 
   const patchFusion = async (patch: Partial<FusionStrategyConfig>) => {
-    const base =
-      patch.preset && patch.preset !== cfg.preset
-        ? {
-            ...getFusionPresetConfig(patch.preset),
-            stockStrategy: cfg.stockStrategy,
-            etfStrategy: cfg.etfStrategy,
-            enabled: cfg.enabled,
-            popupWindowEnabled: cfg.popupWindowEnabled,
-            etfReverseEnabled: cfg.etfReverseEnabled,
-          }
-        : cfg;
-    await onApplyMonitorPatch({
-      fusionStrategy: {
-        ...base,
-        ...patch,
-      },
-    });
+    await onApplyMonitorPatch({ fusionStrategy: patch });
   };
 
   const handleSimulate = async (
@@ -163,16 +147,16 @@ export function FusionStrategySection({
         <div>
           <div className="setting-label">ETF 默认策略</div>
           <div className="setting-desc">
-            可在自选股逐只指定。切换从下一根收完的分钟线生效，已开的 T 始终按原策略和参数退出。
+            点击前往策略配置，可逐只指定。切换从下一根收完的分钟线生效，已开的 T 始终按原策略和参数退出。
             <br />A 要求近 3 分钟贴近均价线。D 取消这项要求，使用 12.28 互斥版固定参数，
-            增加正 T 45 分钟二冲、缩量回落及高点回撤退出，反 T 增加深跌反弹买回。
+            正 T 二冲 45 / 60 分钟，反 T 仅 60 分钟，另有深跌反弹买回。
           </div>
         </div>
         <div className="segmented-group">
           {(['A', 'D'] as const).map((choice) => (
             <button key={choice} type="button" disabled={savingMonitor}
               className={`seg-btn ${(cfg.etfStrategy ?? 'A') === choice ? 'active' : ''}`}
-              onClick={() => void patchFusion({ etfStrategy: choice })}
+              onClick={() => onStrategy?.(choice)}
             >
               {choice === 'A' ? 'A 经典' : 'D 12.28'}
             </button>

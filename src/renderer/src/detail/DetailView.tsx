@@ -2,7 +2,8 @@ import { LiveJournalPanel } from './LiveJournalPanel';
 import { IntradayPanel, readSizes } from './IntradayPanel';
 import { ObservationBar, useObservation } from './ObservationBar';
 import { StrategyComparePanel, StrategyViewSwitch } from './StrategyComparePanel';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { StrategyCenter } from './StrategyCenter';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ALL_INDEX_SYMBOLS,
   MARKET_TOTAL_SYMBOL,
@@ -20,7 +21,7 @@ import type {
   DesktopShellState,
   DetailTab,
   MarketDashboardState,
-  MonitorConfig,
+  MonitorConfig, ObservationStrategy,
   UpdateState,
   WatchlistItemRow,
 } from '../../../shared/types';
@@ -59,6 +60,11 @@ import { WatchlistPanel } from './WatchlistPanel';
 
 const MANAGED_INDEX_SET = new Set<string>(ALL_INDEX_SYMBOLS);
 
+const PerformanceCenter = lazy(async () => ({
+  default: (await import('./StrategyPerformanceCenter')).StrategyPerformanceCenter,
+}));
+const strategyPages = ['盯盘', '跨日成绩', '策略配置'] as const;
+
 export function DetailView() {
   const [market, setMarket] = useState<MarketDashboardState | null>(null);
   const [shell, setShell] = useState<DesktopShellState | null>(null);
@@ -68,18 +74,28 @@ export function DetailView() {
   const [alertsLoadedScopeKey, setAlertsLoadedScopeKey] = useState<string | null>(null);
   const [alertScope, setAlertScope] = useState<AlertHistoryScope>('today');
   const [activeTab, setActiveTab] = useState<DetailTab>('chart');
+  const [page, setPage] = useState<typeof strategyPages[number]>('盯盘');
+  const [focusEtf, setFocusEtf] = useState('');
+  const [suggested, setSuggested] = useState<ObservationStrategy>();
+  const openConfig = (symbol = '', choice?: ObservationStrategy) => {
+    setSuggested(choice);
+    setFocusEtf(symbol);
+    setPage('策略配置');
+    setActiveTab('strategy');
+  };
+  const watching = activeTab === 'strategy' && page === '盯盘';
   const bodyRef = useRef<HTMLElement>(null);
   useEffect(() => {
     // 切换详情页时不要沿用上一页的滚动位置，以免策略入口滚出视野。
     if (activeTab === 'chart' || activeTab === 'strategy' || activeTab === 'replay') {
       bodyRef.current?.scrollTo(0, 0);
     }
-  }, [activeTab]);
+  }, [activeTab, page]);
   const [activeSettingsSubPage, setActiveSettingsSubPage] =
     useState<SettingsSubPage>(DEFAULT_SETTINGS_SUBPAGE);
   const [selectedSymbol, setSelectedSymbol] = useState<string>(MARKET_TOTAL_SYMBOL);
   const [sizes, setSizes] = useState(readSizes);
-  const showObservation = activeTab === 'chart' || activeTab === 'strategy';
+  const showObservation = activeTab === 'chart' || watching;
   const [comparing, setComparing] = useState(() => new URLSearchParams(window.location.search).get('compare') === '1');
   const compare = comparing && !!market && !market.status.replay && showObservation;
   const observation = useObservation(market, showObservation && !compare && shell?.detailVisible === true);
@@ -153,6 +169,7 @@ export function DetailView() {
 
       if (isInitial || next.detailFocusSeq !== lastFocusSeqRef.current) {
         lastFocusSeqRef.current = next.detailFocusSeq;
+        setPage('盯盘');
         setActiveTab(next.activeDetailTab);
         setSelectedSymbol(next.activeDetailSymbol);
       }
@@ -504,7 +521,7 @@ export function DetailView() {
               分时能量
             </button>
             <button type="button" className={`tab-btn strategy-tab ${activeTab === 'strategy' ? 'active' : ''}`}
-              onClick={() => setActiveTab('strategy')}>盘中策略</button>
+              onClick={() => { setPage('盯盘'); setActiveTab('strategy'); }}>盘中策略</button>
             <button
               type="button"
               className={`tab-btn ${activeTab === 'replay' ? 'active' : ''}`}
@@ -556,13 +573,29 @@ export function DetailView() {
         </header>
 
         <main ref={bodyRef} className={`detail-body ${activeTab === 'settings' ? 'detail-body-settings' : ''}`}>
-          {activeTab === 'strategy' && <LiveJournalPanel key={shell?.detailFocusSeq} market={market} sizes={sizes} />}
+          {activeTab === 'strategy' && <>
+            <nav className="sc-nav" aria-label="盘中策略工作台">
+              {strategyPages.map(name => <button key={name} aria-pressed={page === name}
+                className={'seg-btn' + (page === name ? ' active' : '')} onClick={() => { setFocusEtf(''); setSuggested(undefined); setPage(name); }}>{name}</button>)}
+            </nav>
+            {page !== '盯盘' && !market && <p>等待行情数据…</p>}
+            {market && shell?.detailVisible && page === '跨日成绩' &&
+              <Suspense fallback={<p>加载跨日成绩…</p>}><PerformanceCenter market={market}/></Suspense>}
+            {market && shell?.detailVisible && page === '策略配置' &&
+              <StrategyCenter key={JSON.stringify([market.status.tradeDate, market.status.mode, !!market.status.replay])}
+                market={market} focusEtf={focusEtf} suggested={suggested} onLoaded={(config, rows) => { setMonitorConfig(config); setWatchlistRows(rows); }}
+                navigate={target => {
+                  if (target === 'watchlist') { loadWatchlist(); setActiveTab(target); }
+                  else { setActiveSettingsSubPage(target); setActiveTab('settings'); }
+                }}/>}
+          </>}
+          {watching && <LiveJournalPanel key={shell?.detailFocusSeq} market={market} sizes={sizes} />}
           {showObservation && !market?.status.replay && (
             <div className="observation-bar">
               <StrategyViewSwitch comparing={comparing} onChange={setComparing} disabled={!market}/>
               {monitorConfig?.fusionStrategy && <button type="button" className="btn btn-sm"
-                title="前往设置切换个股主提醒，静默对照不受影响"
-                onClick={() => { setActiveSettingsSubPage('thresholds'); setActiveTab('settings'); }}>
+                title="前往策略配置，静默对照不受影响"
+                onClick={() => openConfig()}>
                 个股主提醒 · {monitorConfig.fusionStrategy.stockStrategy === 'stock-trail' ? 'A+#4249' : 'A 原版'}
                 {(!monitorConfig.alertsEnabled || !monitorConfig.fusionStrategy.enabled) && '（已暂停）'} ›
               </button>}
@@ -573,7 +606,7 @@ export function DetailView() {
           )}
           {compare && <StrategyComparePanel key={selectedSymbol} market={market} symbol={selectedSymbol}
             visible={shell?.detailVisible === true}/>}
-          {activeTab === 'strategy' && !compare && <IntradayPanel sizes={sizes} setSizes={setSizes} market={observation.view} silent={silent} onJump={handleJumpToChart} />}
+          {watching && !compare && <IntradayPanel sizes={sizes} setSizes={setSizes} market={observation.view} silent={silent} onJump={handleJumpToChart} />}
           {activeTab === 'chart' && !compare && (
             <>
               <UpdateBanner
@@ -824,6 +857,7 @@ export function DetailView() {
 
           {activeTab === 'watchlist' && (
             <WatchlistPanel
+              onStrategy={openConfig}
               watchlistRows={watchlistRows}
               market={market}
               globalConfig={monitorConfig}
@@ -852,6 +886,7 @@ export function DetailView() {
 
           {activeTab === 'settings' && (
             <SettingsPanel
+              onStrategy={choice => openConfig('', choice)}
               shell={shell}
               monitorConfig={monitorConfig}
               watchlistRows={watchlistRows}

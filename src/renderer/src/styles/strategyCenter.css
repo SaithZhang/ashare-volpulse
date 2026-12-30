@@ -1,0 +1,18 @@
+.sc-nav, .sc-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.sc-nav, .sc { flex: none; }
+.sc { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.sc-line > span, .sc small { color: var(--text-secondary); }
+.sc small { display: block; font-size: 12px; }
+.sc-line > span { margin-right: auto; }
+.sc-line strong:not(:first-child) { margin-left: 14px; }
+.sc-line input.text-input { width: 136px; }
+.sc-list { max-height: 29vh; overflow: auto; }
+.sc-row { display: grid; align-items: center; grid-template-columns: 2fr 1.1fr 1fr 1fr; gap: 6px; padding: 4px 6px; border-bottom: 1px solid var(--border-subtle); }
+.sc-row:first-child, .sc-message { position: sticky; top: 0; background: #192430; z-index: 1; }
+.sc-row:first-child { color: var(--text-secondary); }
+.sc-message { z-index: 2; padding: 8px; color: #f1bc64; }
+.sc-row select { min-width: 0; width: 100%; padding: 3px; }
+.sc .jm { margin: 0; }
+.sc .jm-grid { text-align: left; }
+.sc .jm-grid > span:first-child { text-align: left; }
+.sc .jm-grid + small { padding: 0 5px 6px; }

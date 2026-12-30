@@ -6,7 +6,9 @@ import { formatClockTime, formatPrice, getSignedToneClass } from '../utils/forma
 
 type Props = {
   journal: LiveStrategyJournal;
-  locate: (record: JournalIdentity, position?: JournalPosition) => void;
+  locate?: (record: JournalIdentity, position?: JournalPosition) => void;
+  disabled?: boolean;
+  rules?: (item: JournalCatalogItem) => string;
 };
 
 const versionKey = (item: JournalCatalogItem) => JSON.stringify([item.strategyId, item.version]);
@@ -38,12 +40,12 @@ function VersionRecords({ journal, locate, item }: Props & { item: JournalCatalo
         summary.status !== 'ACTIVE' ? summary.reason || '暂停或缺数据' :
         !summary.quoteAt ? '等待新报价' : '上次检查有效';
       return <div key={r.runId} className="jm-run">
-        <button className="btn btn-sm" onClick={() => locate(r)}>{r.name} {r.symbol} · B/S</button>
+        <button className="btn btn-sm" onClick={() => locate?.(r)}>{r.name} {r.symbol} · B/S</button>
         <span> {reason}</span>
         {summary && <small>加入 {time(summary.joinedAt)} · 上次检查 {time(summary.observedAt)} · 缺口 {summary.gaps}</small>}
         {positions.filter(p => p.runId === r.runId).map(p => {
           const rev = p.side === 'REV';
-          return <button className="jm-position" key={p.positionId} onClick={() => locate(p, p)}>
+          return <button className="jm-position" key={p.positionId} onClick={() => locate?.(p, p)}>
             <span>记录 {time(p.entryAt)}{unknownBasis(p) && ' · 跨日成本待核'}</span>
             <b className={rev ? 'tone-down' : 'tone-up'}>{rev ? 'S' : 'B'} {formatPrice(p.entryPrice, p.symbol)}{basisLabel(p)}</b>
             {p.status === 'CLOSED' ? <b className={rev ? 'tone-up' : 'tone-down'}>{rev ? 'B' : 'S'} {formatPrice(p.endPrice, p.symbol)}</b> :
@@ -59,15 +61,18 @@ function VersionRecords({ journal, locate, item }: Props & { item: JournalCatalo
 export function JournalManager(props: Props) {
   const { journal } = props;
   const [selected, select] = useState('');
+  const [preview, setPreview] = useState<JournalCatalogItem>();
   const [saving, setSaving] = useState('');
   const [message, notify] = useState('');
   const [lastKey, setLastKey] = useState('');
   const busy = useRef(false);
   const saved = useRef(new Map<string, number>());
-  const locked = (item: JournalCatalogItem) => journal.readOnly !== false || item.status === 'UNAVAILABLE' ||
+  const locked = (item: JournalCatalogItem) => props.disabled || journal.readOnly !== false ||
+    journal.tradeDate !== getShanghaiParts(Date.now()).dateStr || item.status === 'UNAVAILABLE' ||
     saved.current.get(versionKey(item)) === item.revision;
   async function toggle(item: JournalCatalogItem) {
     if (busy.current || locked(item)) return;
+    setPreview(undefined);
     busy.current = true;
     const key = versionKey(item);
     setSaving(key);
@@ -86,7 +91,7 @@ export function JournalManager(props: Props) {
       setSaving('');
     }
   }
-  return <details className="jm">
+  return <details className="jm" open={props.rules ? true : undefined}>
     <summary>并行策略管理与前向成绩 · {journal.catalog?.length ?? 0} 版{journal.readOnly !== false && (journal.readOnly ? ' · 历史只读' : ' · 状态未确认，只读')}</summary>
     <div className="jm-head">
       {journal.readOnly ? <strong>历史只读</strong> :
@@ -117,11 +122,27 @@ export function JournalManager(props: Props) {
           <button className="btn btn-sm" role="switch" aria-checked={item.enabled}
             title={item.enabled ? '关闭本版新开，已有仓仍可平仓' : '允许本版在有效新报价后开仓'}
             aria-label={item.displayName + ' v' + item.version + ' 允许新开'} disabled={!!saving || locked(item)}
-            onClick={() => toggle(item)}>{saving === key ? '保存中…' : saved.current.get(key) === item.revision ?
+            onClick={() => setPreview(item)}>{saving === key ? '保存中…' : saved.current.get(key) === item.revision ?
               '等待同步' : statusLabel[item.status]}</button>
         </div>
+        {expanded && props.rules && <div className="jm-records">
+          <strong>{item.strategyId} · v{item.version} · {item.source}</strong>
+          {item.symbols && <small>限定标的 · {item.symbols.join('、') || '无'}</small>}
+          <div>{props.rules(item)}</div>
+          <small>回退时关闭此版新开，按需恢复原版。旧仓仍按各自开仓规则判断。</small>
+        </div>}
+        {preview && versionKey(preview) === key && <div className="journal-confirm" role="alert">
+          {preview.revision !== item.revision || preview.enabled !== item.enabled || locked(item)
+            ? '版本状态已变，请取消后重新预览'
+            : <>
+              {item.displayName} v{item.version} · {item.enabled ? '停止新开' : '允许新开'} · 仅静默并行，不改主提醒。
+              {item.openCount} 笔未平仍按原版判断，需总开关、单只做 T 和有效行情。
+              <button className="btn btn-sm" disabled={!!saving} onClick={() => toggle(item)}>确认并行变更</button>
+            </>}
+          <button className="btn btn-sm" onClick={() => setPreview(undefined)}>取消</button>
+        </div>}
         {lastKey === key && <div role="status">{message}</div>}
-        {expanded && <VersionRecords {...props} item={item}/>}
+        {expanded && props.locate && <VersionRecords {...props} item={item}/>}
       </div>;
     })}
   </details>;

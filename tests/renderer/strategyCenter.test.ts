@@ -1,0 +1,41 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_FUSION_STRATEGY_CONFIG } from '../../src/core/fusionStrategyEngine';
+import { getShanghaiParts } from '../../src/core/tradingClock';
+import { journalRule, strategyReadOnly, symbolStrategy } from '../../src/renderer/src/detail/StrategyCenter';
+import type { JournalCatalogItem } from '../../src/shared/liveStrategyJournal';
+import type { MarketDashboardState } from '../../src/shared/types';
+
+const config = { ...DEFAULT_FUSION_STRATEGY_CONFIG, etfStrategy: 'D', stockStrategy: 'stock-trail' } as const;
+const row = { symbol: '588000.SH', name: '测试', alertEnabled: false, sortOrder: 0,
+  customThresholdsJson: '{"etfStrategy":"A","fusionEnabled":false,"cooldownMinutes":9}' };
+const item = (strategyId: string, version = '1') => ({
+  strategyId, version, source: '原生', scope: 'etf',
+} as JournalCatalogItem);
+
+describe('策略配置中心', () => {
+  it('全局 D、单只 A，不混用普通告警和单只做 T 开关', () => {
+    expect(symbolStrategy(row, config)).toMatchObject({ next: 'A', override: 'A', enabled: false });
+    for (const customThresholdsJson of [null, '{', '{"etfStrategy":"V3"}']) {
+      expect(symbolStrategy({ ...row, customThresholdsJson }, config)).toMatchObject({ next: 'D', override: null, enabled: true });
+    }
+    expect(symbolStrategy({ ...row, symbol: '600000.SH' }, config)).toMatchObject({ next: 'stock-trail', override: null });
+  });
+
+  it('当日盘后复盘模式与真实回放分离，历史日禁止修改', () => {
+    const state = { status: { tradeDate: getShanghaiParts(Date.now()).dateStr, mode: 'REPLAY' } } as MarketDashboardState;
+    expect(strategyReadOnly(state)).toBe(false);
+    expect(strategyReadOnly({ ...state, status: { ...state.status, replay: { active: true } } } as MarketDashboardState)).toBe(true);
+    expect(strategyReadOnly({ ...state, status: { ...state.status, tradeDate: '2000-01-01' } })).toBe(true);
+  });
+
+  it('区分七版规则、适用路径和未知版本，不复用同名旧参数', () => {
+    for (const id of ['stock', 'stock-trail', 'A']) expect(journalRule(item(id), config)).toContain('4830a8f');
+    expect(journalRule(item('D'), config)).toContain('45 / 60 分钟，反 T 仅 60');
+    for (const [id, stop] of [['V3', 175], ['V3-BULL', 150], ['V3-Bear', 150]] as const) {
+      const text = journalRule(item(id, 'd7508da-1'), config);
+      expect(text).toContain('普通 A 止损 ' + stop);
+      expect(text).toContain('200 bp');
+    }
+    for (const id of ['V3', 'D', 'extra']) expect(journalRule(item(id, 'future'), config)).toContain('未提供');
+  });
+});

@@ -9,7 +9,7 @@ import type {
   CustomProviderTokenStatus,
   DatabaseRetentionStats,
   DesktopShellState,
-  MonitorConfig,
+  MonitorConfig, MonitorPatch, ObservationStrategy,
   SecretStatus,
   UpdateState,
   WatchlistItemRow,
@@ -92,6 +92,7 @@ export interface SettingsPanelProps {
   onBossKeyInputChange: (val: string) => void;
   onSaveBossKey: () => Promise<void>;
   onKeepCurrentBossKey: () => Promise<void>;
+  onStrategy?: (choice: ObservationStrategy) => void;
   onMonitorConfigUpdated: (next: MonitorConfig) => void;
   onModalOpenChange?: (open: boolean) => void;
   onOpenUpdateChangelog?: () => void;
@@ -122,7 +123,7 @@ export function SettingsPanel({
   onBossKeyInputChange,
   onSaveBossKey,
   onKeepCurrentBossKey,
-  onMonitorConfigUpdated,
+  onMonitorConfigUpdated, onStrategy,
   onModalOpenChange,
   onOpenUpdateChangelog,
   onCheckUpdates,
@@ -310,7 +311,7 @@ export function SettingsPanel({
     }, 2200);
   };
 
-  const applyMonitorPatch = async (patch: Partial<MonitorConfig>) => {
+  const applyMonitorPatch = async (patch: MonitorPatch) => {
     setSavingMonitor(true);
     setMonitorSavedTip(null);
     setMonitorError(null);
@@ -521,7 +522,7 @@ export function SettingsPanel({
 
           {effectiveSubPage === 'thresholds' && (
             <>
-              <StockStrategySelector monitorConfig={effectiveConfig} savingMonitor={savingMonitor}
+              <StockStrategySelector onStrategy={onStrategy} monitorConfig={effectiveConfig} savingMonitor={savingMonitor}
                 onApplyMonitorPatch={applyMonitorPatch} />
               {monitorError && <span role="alert" className="badge-warn">{monitorError}</span>}
               {monitorSavedTip && <span role="status" className="tone-flat">已保存设置</span>}
@@ -533,6 +534,7 @@ export function SettingsPanel({
                 onDraftChange={handleThresholdDraftChange}
               />
               <FusionStrategySection
+                onStrategy={onStrategy}
                 monitorConfig={effectiveConfig}
                 savingMonitor={savingMonitor}
                 onApplyMonitorPatch={applyMonitorPatch}
