@@ -1,3 +1,4 @@
+import { basisLabel, unknownBasis } from './journalDisplay';
 import { useRef, useState } from 'react';
 import type { JournalCatalogItem, JournalIdentity, JournalPosition, LiveStrategyJournal } from '../../../shared/liveStrategyJournal';
 import { getShanghaiParts } from '../../../core/tradingClock';
@@ -43,8 +44,8 @@ function VersionRecords({ journal, locate, item }: Props & { item: JournalCatalo
         {positions.filter(p => p.runId === r.runId).map(p => {
           const rev = p.side === 'REV';
           return <button className="jm-position" key={p.positionId} onClick={() => locate(p, p)}>
-            <span>{time(p.entryAt)}</span>
-            <b className={rev ? 'tone-down' : 'tone-up'}>{rev ? 'S' : 'B'} {formatPrice(p.entryPrice, p.symbol)}</b>
+            <span>记录 {time(p.entryAt)}{unknownBasis(p) && ' · 跨日成本待核'}</span>
+            <b className={rev ? 'tone-down' : 'tone-up'}>{rev ? 'S' : 'B'} {formatPrice(p.entryPrice, p.symbol)}{basisLabel(p)}</b>
             {p.status === 'CLOSED' ? <b className={rev ? 'tone-up' : 'tone-down'}>{rev ? 'B' : 'S'} {formatPrice(p.endPrice, p.symbol)}</b> :
               <span>{p.status === 'RESET' ? '已中止' : rev ? '待买回' : '待卖出'}</span>}
             <span>{p.status === 'OPEN' ? '定位未平仓' : '定位该笔 B/S'} ›</span>
@@ -101,13 +102,17 @@ export function JournalManager(props: Props) {
       const key = versionKey(item);
       const { score } = item;
       const expanded = selected === key;
+      const pending = journal.positions.filter(p => p.strategy === item.strategyId && p.version === item.version && unknownBasis(p));
+      const closedUnknown = pending.some(p => p.status === 'CLOSED');
+      const openUnknown = pending.some(p => p.status === 'OPEN');
       return <div key={key}>
         <div className="jm-grid">
           <button className="jm-name" aria-expanded={expanded} onClick={() => select(expanded ? '' : key)}>
             {expanded ? '▾' : '▸'} {item.displayName} · v{item.version}
+            {(closedUnknown || openUnknown) && <small className="tone-warn">跨日成本待核</small>}
             <small>{item.scope === 'etf' ? 'ETF' : '股票'} · {item.source}</small>
           </button>
-          {yuan(score.realized)}{yuan(score.floating)}
+          {yuan(closedUnknown ? null : score.realized)}{yuan(openUnknown ? null : score.floating)}
           <span>{score.closedCount} / {item.openCount}</span><span>{score.resetCount} / {score.gaps ?? '—'}</span>
           <button className="btn btn-sm" role="switch" aria-checked={item.enabled}
             title={item.enabled ? '关闭本版新开，已有仓仍可平仓' : '允许本版在有效新报价后开仓'}

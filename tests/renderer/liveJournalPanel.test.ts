@@ -192,3 +192,51 @@ describe('并行策略管理与前向成绩', () => {
     expect(render(market)).toContain('已关，暂停开平仓');
   });
 });
+
+describe('V3 闭合分钟和跨日成本', () => {
+  it.each([
+    ['A', '普通', 0, 1, '09:31', '09:32'],
+    ['B', '低开', 119, 120, '11:30', '13:01'],
+    ['C', '急跌', 238, 239, '14:59', '15:00'],
+  ] as const)('%s 悬浮和详情使用闭合分钟，记录时间独立', (source, name, signalMinuteIndex, minuteIndex, start, end) => {
+    const market = fixture();
+    const s = market.liveStrategyJournal!.signals[0];
+    s.execution = { source, signalDate: tradeDate, signalMinuteIndex, minuteIndex, reason: '分支原因' };
+    expect(render(market)).not.toContain('模拟执行');
+    delete market.intradayBook;
+    const html = render(market);
+    const label = source + ' ' + name + ' · 信号 ' + start + ' → 模拟执行 ' + end;
+    expect(html.split(label)).toHaveLength(3);
+    expect(html).toContain('<title>' + label + ' B 25.38 分支原因 · 到达 13:11:04</title>');
+    expect(html).toContain('translate(' + (22 + minuteIndex * 2.4) + ' ');
+    expect(html).toContain('B·' + source);
+  });
+
+  it('跨日卖出保留日期及原价，未核成本同时遮蔽已平和未平金额，其他版本正常', () => {
+    const market = fixture();
+    delete market.intradayBook;
+    const j = market.liveStrategyJournal!;
+    const p = j.positions[0];
+    p.basisDate = tradeDate;
+    expect(render(market)).toContain('S 25.33（折算）');
+    p.basisUnknown = true;
+    p.stopLossPrice = 26.99;
+    j.positions.push({ ...p, positionId: 'closed', status: 'CLOSED', endPrice: 25.1, endAt: createdAt });
+    j.signals[0] = { ...j.signals[0], positionId: 'closed', eventType: 'FUSION_SELL',
+      fusionMeta: { ...entry.fusionMeta, action: 'SELL', isEntry: false, triggerPrice: 25.1 },
+      execution: { source: 'C', signalDate: '2026-12-29', signalMinuteIndex: 239, minuteIndex: 0, reason: '退出' } };
+    j.catalog = ['1', '2'].map(version => ({ strategyId: 'stock', version, displayName: '策略', scope: 'stock',
+      source: '测试', revision: 1, enabled: true, status: 'ENABLED', openCount: 1,
+      score: { closedCount: 1, resetCount: 0, realized: version === '1' ? 23 : 77, floating: -20, gaps: 0 } }));
+    const html = render(market);
+    expect(html).toContain('跨日成本待核');
+    expect(html).toContain('信号 2026-12-29 15:00 → 模拟执行 09:31 S 25.10');
+    expect(html).toContain('S 25.33');
+    expect(html).toContain('12/29 13:11:04');
+    expect(html).not.toContain('26.99');
+    expect(html).not.toContain('+23.00');
+    expect(html).not.toContain('0.00 元');
+    expect(html.split('-20.00')).toHaveLength(2);
+    expect(html).toContain('+77.00');
+  });
+});
