@@ -799,6 +799,8 @@ export interface MonitorConfig {
   enabledCoreIndices: CoreIndexSymbol[];
   /** 设置中开启展示的可选扩展指数（上证50 / 沪深300 / 中证1000 / 科创50），默认为空（全部关闭） */
   enabledOptionalIndices: OptionalIndexSymbol[];
+  /** 本地 SQLite 滚动保留的开市交易日数（默认 30，支持自定义 5–3650，null 表示无限保留不自动清理） */
+  retentionTradingDays: number | null;
   /** 两市总成交额里程碑与全天预测阈值提醒规则（不纳入复盘回放参数） */
   marketThresholds?: MarketThresholdRules;
   /** 受管核心/可选扩展指数的价格与涨跌幅阈值提醒规则（不纳入复盘回放参数） */
@@ -1018,16 +1020,30 @@ export type UpdatePhase =
 
 export type UpdatePlatformStrategy = 'win-auto-replace' | 'mac-dmg-open' | 'unsupported';
 
+export type UpdateMirrorPreference = 'auto' | 'cloudflare' | 'github';
+
+export type UpdateMirrorId = 'cloudflare' | 'github';
+
+export type UpdateDeliveryMode = 'win-app-incremental' | 'win-full-replace' | 'mac-dmg-open';
+
+export interface UpdateMirrorCandidate {
+  id: UpdateMirrorId;
+  label: string;
+  url: string;
+}
+
 /** 匹配到的当前平台/架构安装包信息 */
 export interface UpdateAssetInfo {
   name: string;
   downloadUrl: string;
   size: number;
   sha256: string | null;
-  sha256SumsUrl: string | null;
+  sha256SumsUrl?: string | null;
+  deliveryMode?: UpdateDeliveryMode;
+  mirrors?: readonly UpdateMirrorCandidate[];
 }
 
-/** GitHub Release 新版本元信息 */
+/** 新版本元信息（asset 永远表示当前选中的唯一目标资产） */
 export interface ReleaseUpdateInfo {
   version: string;
   tagName: string;
@@ -1036,6 +1052,12 @@ export interface ReleaseUpdateInfo {
   publishedAt: string | null;
   htmlUrl: string;
   asset: UpdateAssetInfo | null;
+  /** 仅当前选中为增量包且存在对应全量包时非空，供一键兜底切换 */
+  fallbackFullAsset?: UpdateAssetInfo | null;
+  /** 若本次自动回退为全量包，记录可读原因 */
+  incrementalFallbackReason?: string | null;
+  /** 拉取清单实际命中的镜像源 */
+  manifestSource?: UpdateMirrorId | null;
 }
 
 /** 断点续传下载进度 */
@@ -1045,6 +1067,9 @@ export interface UpdateDownloadProgress {
   percent: number | null;
   bytesPerSecond: number;
   resumedFromBytes: number;
+  activeMirrorId?: UpdateMirrorId | null;
+  activeMirrorLabel?: string | null;
+  fallbackNotice?: string | null;
 }
 
 /** 应用更新全局运行态（主进程同步给渲染进程） */
@@ -1055,6 +1080,11 @@ export interface UpdateState {
   isDev: boolean;
   strategy: UpdatePlatformStrategy;
   autoCheckOnStartup: boolean;
+  mirrorPreference: UpdateMirrorPreference;
+  cloudflareMirrorConfigured: boolean;
+  activeMirror: UpdateMirrorId | null;
+  incrementalFallbackReason: string | null;
+  fallbackNotice: string | null;
   phase: UpdatePhase;
   hasUpdate: boolean;
   release: ReleaseUpdateInfo | null;

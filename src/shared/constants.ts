@@ -288,8 +288,11 @@ export const SETTING_CALENDAR_SYNC_DATE = 'calendar.lastSyncedDate';
 /** SQLite 中记录最近一次已完成盘后收盘分时终态校正的标的集合 */
 export const SETTING_POST_CLOSE_RECONCILED = 'collector.postCloseReconciled';
 
-/** SQLite 滚动保留交易日数 */
+/** SQLite 滚动保留交易日数配置边界（null 表示无限保留） */
 export const DEFAULT_RETENTION_TRADING_DAYS = 30;
+export const MIN_RETENTION_TRADING_DAYS = 5;
+export const MAX_RETENTION_TRADING_DAYS = 3650;
+export const RETENTION_TRADING_DAYS_PRESETS = [30, 60, 120, 250] as const;
 
 /** 同花顺环境变量名 */
 export const HITHINK_API_KEY_ENV = 'HITHINK_FINANCE_API_KEY';
@@ -333,10 +336,14 @@ export const SETTING_HUD_MODE = 'shell.hudMode';
 export const SETTING_UI_ZOOM_FACTOR = 'shell.uiZoomFactor';
 export const SETTING_MONITOR_CONFIG = 'monitor.config';
 export const SETTING_AUTO_CHECK_UPDATE = 'update.autoCheckOnStartup';
+export const SETTING_UPDATE_MIRROR_PREFERENCE = 'update.mirrorPreference';
+export const SETTING_UPDATE_HIGHEST_SEEN_VERSION = 'update.highestSeenVersion';
+export const SETTING_UPDATE_FORCE_FULL_VERSION = 'update.forceFullVersion';
 
-/** 应用自动更新 GitHub Release 配置 */
+/** 应用自动更新配置 */
 export const GITHUB_RELEASE_REPO = 'LostMoonkin/ashare-volpulse';
 export const GITHUB_LATEST_RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_RELEASE_REPO}/releases/latest`;
+export const GITHUB_LATEST_MANIFEST_DOWNLOAD_URL = `https://github.com/${GITHUB_RELEASE_REPO}/releases/latest/download/latest.json`;
 export const GITHUB_RELEASES_PAGE_URL = `https://github.com/${GITHUB_RELEASE_REPO}/releases`;
 export const CUSTOM_PROVIDER_DOC_URL = `https://github.com/${GITHUB_RELEASE_REPO}/blob/main/docs/CUSTOM_PROVIDER.md`;
 export const PLUGIN_GUIDE_DOC_URL = `https://github.com/${GITHUB_RELEASE_REPO}/blob/main/docs/PLUGIN_GUIDE.md`;
@@ -369,7 +376,10 @@ export const PLUGIN_MIN_SCHEDULE_INTERVAL_SEC = 5;
 
 export const PLUGIN_EVAL_SOFT_WARN_MS = 100;
 export const PLUGIN_EVAL_BUDGET_MS = 150;
-export const PLUGIN_LIVE_FRAME_WATCHDOG_MS = 500;
+export const PLUGIN_LIVE_FRAME_WATCHDOG_MS = 2_000;
+export const PLUGIN_WATCHDOG_IO_GRACE_MS = 50;
+export const PLUGIN_WATCHDOG_HOST_LAG_THRESHOLD_MS = 100;
+export const PLUGIN_WATCHDOG_MAX_LAG_GRACE_MS = 500;
 export const PLUGIN_REPLAY_BATCH_WATCHDOG_MS = 5_000;
 export const PLUGIN_VALIDATE_TIMEOUT_MS = 5_000;
 export const PLUGIN_MAX_CONSECUTIVE_FAULTS = 3;
@@ -382,7 +392,23 @@ export const PLUGIN_MAX_LOGS_PER_PLUGIN = 100;
 export const UPDATE_CACHE_DIRNAME = 'updates';
 export const UPDATE_LAST_ERROR_FILENAME = 'last-update-error.json';
 export const UPDATE_SHA256_SUMS_FILENAME = 'SHA256SUMS.txt';
+export const UPDATE_RUNTIME_META_FILENAME = 'runtime-meta.json';
+export const UPDATE_PATCH_MANIFEST_FILENAME = 'app-patch-manifest.json';
+export const UPDATE_STARTUP_HEALTH_FILENAME = 'startup-health.json';
 export const DEFAULT_AUTO_CHECK_UPDATE = true;
+export const DEFAULT_UPDATE_MIRROR_PREFERENCE = 'auto' as const;
+export const WINDOWS_INCREMENTAL_WHITELIST_TARGETS = [
+  'resources/app.asar',
+  'resources/app.asar.unpacked',
+  'resources/examples/plugins',
+] as const;
+export const CLOUDFLARE_MANIFEST_TIMEOUT_MS = 8_000;
+export const GITHUB_MANIFEST_TIMEOUT_MS = 12_000;
+export const MIRROR_CONNECT_TIMEOUT_MS = 12_000;
+export const LOW_SPEED_WARMUP_MS = 6_000;
+export const LOW_SPEED_WINDOW_MS = 15_000;
+export const LOW_SPEED_THRESHOLD_BYTES_PER_SEC = 30 * 1024;
+export const INCREMENTAL_HEALTHCHECK_TIMEOUT_SEC = 20;
 
 /** 可选滚动斜率窗口（分钟） */
 export const ALLOWED_SLOPE_WINDOWS = [3, 5, 10] as const;

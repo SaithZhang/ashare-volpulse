@@ -21,7 +21,9 @@ import type {
   DesktopShellState,
   DetailTab,
   MarketDashboardState,
-  MonitorConfig, ObservationStrategy,
+  MonitorConfig,
+  ObservationStrategy,
+  UpdateMirrorPreference,
   UpdateState,
   WatchlistItemRow,
 } from '../../../shared/types';
@@ -376,8 +378,12 @@ export function DetailView() {
     void window.api.setAutoCheckUpdate(enabled).then(setUpdateState).catch(() => {});
   }, []);
 
-  const handleStartUpdateDownload = useCallback(() => {
-    void window.api.startUpdateDownload().then(setUpdateState).catch(() => {});
+  const handleChangeUpdateMirrorPreference = useCallback((preference: UpdateMirrorPreference) => {
+    void window.api.setUpdateMirrorPreference(preference).then(setUpdateState).catch(() => {});
+  }, []);
+
+  const handleStartUpdateDownload = useCallback((options?: { forceFullPackage?: boolean }) => {
+    void window.api.startUpdateDownload(options).then(setUpdateState).catch(() => {});
   }, []);
 
   const handlePauseUpdateDownload = useCallback(() => {
@@ -936,6 +942,7 @@ export function DetailView() {
               onOpenUpdateChangelog={() => setChangelogModalOpen(true)}
               onCheckUpdates={handleCheckUpdates}
               onToggleAutoCheckUpdate={handleToggleAutoCheckUpdate}
+              onChangeUpdateMirrorPreference={handleChangeUpdateMirrorPreference}
               onStartUpdateDownload={handleStartUpdateDownload}
               onPauseUpdateDownload={handlePauseUpdateDownload}
               onCancelUpdateDownload={handleCancelUpdateDownload}

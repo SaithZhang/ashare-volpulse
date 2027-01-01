@@ -126,7 +126,7 @@ configSchema: {
 | 钩子 | 上下文类型 | 异步 | 实盘 (`LIVE`) | 复盘 (`REPLAY`) | `ctx.secrets` | 触发时机与典型职责 |
 | --- | --- | :---: | :---: | :---: | :---: | --- |
 | `onInit(ctx)` | `PluginLifecycleContext` | ✅ | ✅ | ✅ | 实盘有 / 回放 `{}` | 实盘启用或重载时执行 1 次；回放单日开始前执行 1 次（如读取本地只读持仓 CSV 存入 `ctx.store`） |
-| `onDayStart(ctx)` | `PluginDayStartContext` | ✅ | ✅ | ✅ | 实盘有 / 回放 `{}` | 实盘**盘中启动后的首个有效交易日帧**及每次跨交易日时执行（走独立生命周期看门狗，不占用 500ms 同步帧预算）；回放单日开始前在 `onInit` 后执行 |
+| `onDayStart(ctx)` | `PluginDayStartContext` | ✅ | ✅ | ✅ | 实盘有 / 回放 `{}` | 实盘**盘中启动后的首个有效交易日帧**及每次跨交易日时执行（走独立生命周期看门狗，不占用 2000ms 同步帧预算）；回放单日开始前在 `onInit` 后执行 |
 | `onConfigChange(ctx)` | `PluginLifecycleContext` | ✅ | ✅ | ❌ | 有 | 用户在设置页保存配置或密钥后执行 |
 | `onSchedule(ctx)` | `PluginScheduleContext` | ✅ | ✅ | ❌ | 有 | 仅实盘按 `scheduleIntervalSec`（≥ 5s）执行，**严格单飞**（上轮未完成则跳过本轮）；入参含轻量 `marketSummary` |
 | `evaluate(ctx)` | `PluginEvaluateContext` | **❌ 同步** | ✅ | ✅ | **无** | 核心策略帧评估（实盘约 3s 帧、回放 `09:25→15:00` 241 帧）；禁止返回 Promise 或执行慢 IO |
@@ -159,7 +159,9 @@ configSchema: {
 - **`slotIndex`**：`0..240` 对应 ECharts 241 槽位（`0 → "09:25"`、`1 → "09:30"`、`240 → "15:00"`）。
 
 ### 6.2 `evaluate(ctx)` 行情快照速查
-- `ctx.marketTotal`：沪深两市总成交额（`cumTurnoverCny`、`shTurnoverCny`、`szTurnoverCny`、`auctionTurnoverCny`、`prevAuctionTurnoverCny`、`prevFullDayTurnoverCny`、`metrics`、`todaySeries`、`prevSeries`、`degraded`）。
+- `ctx.marketTotal`：沪深两市总成交额（`cumTurnoverCny`、`shTurnoverCny`、`szTurnoverCny`、`auctionTurnoverCny`、`prevAuctionTurnoverCny`、`prevFullDayTurnoverCny`、`metrics`、`todaySeries`、`prevSeries`、`baseline5d`、`predictionProfile10d`、`degraded`）。
+  - `baseline5d`（可选，样本不足 2 日为 `null`）：本地 SQLite 最近 2–5 个完整历史交易日的两市同期均值基线（`sampleDays`、`targetDays`、`sampleDates`、`avgAuctionTurnoverCny`、`avgFullDayTurnoverCny`、`series`），复盘模式下严格仅含 `< tradeDate` 历史日。
+  - `predictionProfile10d`（可选，样本不足 2 日为 `null`）：本地 SQLite 最近 2–10 个完整历史交易日的两市分时占比预测模板（`sampleDays`、`avgFullDayTurnoverCny`、`priorStrength` 默认 `0.12`、长度 240 的 `minuteShares` 累计占比数组），复盘模式下严格仅含 `< tradeDate` 历史日。
 - `ctx.indices` / `ctx.watchlist`：每个元素为 `PluginSymbolView`（`symbol`、`name`、`isIndex`、`quote`、`metrics`、`auctionTurnoverCny`、`prevAuctionTurnoverCny`、`prevFullDayTurnoverCny`、`todaySeries`、`prevSeries`、`degraded`）。
 - `ctx.metrics`（存在时）：含 `volumeState`（`EXPANDING`/`FLAT`/`SHRINKING`/`UNAVAILABLE`）、`cumRatio`、`cumRatioPct`、`predictedFullDayTurnoverCny`、`slope`、`windowMultiple`、`windowDeviationPct`、`slopeWindow`。
 
@@ -194,7 +196,7 @@ configSchema: {
 
 ---
 
-## 8. 官方完整 Demo 套件（4 个开箱即用示例）
+## 8. 官方完整 Demo 套件（5 个开箱即用示例）
 
 全部源码位于 [`examples/plugins/`](../examples/plugins/README.md)（打包版位于安装目录 `resources/examples/plugins/`），并均经过真实子进程自动化回归测试：
 
@@ -204,6 +206,7 @@ configSchema: {
 | [`feishu-webhook-forwarder.js`](../examples/plugins/feishu-webhook-forwarder.js) | ESM | 仅实盘 | `onAlert` 全系统告警转发 + `type: 'secret'` 加密保存飞书 Webhook URL + `fetch` 外发 + 每日本地日志 |
 | [`market-auction-pulse.js`](../examples/plugins/market-auction-pulse.js) | ESM | 实盘 + 复盘 | `scope: ['market_total', 'indices']` + `09:25` 竞价信号（`allowAuctionSignals` / `oncePerDay`）+ `select`/`string` 控件 + `calcMa` 副图叠加 + `calcVolumePriceQuadrant` 指数胶囊 |
 | [`lifecycle-schedule-report.cjs`](../examples/plugins/lifecycle-schedule-report.cjs) | CJS | 仅实盘 | CommonJS `module.exports` + `onInit`/`onDayStart`/`onConfigChange`/`onSchedule`/`onDispose` 完整生命周期 + `ctx.state` vs `ctx.store` 跨日隔离 + 定时写入 JSONL 简报 |
+| [`etf-fusion-t-trade.js`](../examples/plugins/etf-fusion-t-trade.js) | ESM | 实盘 + 复盘 | 精确对齐 `fusion-12.28` 互斥做 T（ETF 正 T `#4249` / 反 T `#258665` / 低开修复 `#15470` / 个股 `#4249`）与 `same_freq` 预设 + 消费 `marketTotal.baseline5d` 与 `predictionProfile10d` + 跨日持仓持久化 |
 
 ### 示例 1 节选：自选股分时均价线（VWAP）做T提醒（[`vwap-t-trade.js`](../examples/plugins/vwap-t-trade.js)）
 
@@ -351,6 +354,6 @@ export default {
 
 ### 常见问题（FAQ）
 - **导入时提示预览与运行时元信息不一致**：若插件通过表达式动态构造 `id`/`version`，或注释干扰了静态提取，宿主会拦截并展示实际运行时导出及真实覆盖密钥数，要求二次确认。建议把 `id` 与 `version` 以清晰字符串字面量直接写在导出对象中。
-- **插件进入 `FAULTED`（熔断）如何恢复？**：`evaluate` 连续 3 次抛错或单帧超预算（`150ms`），或触发死循环看门狗（实盘 `500ms` / 生命周期钩子 `8000ms`），插件会被自动卸载并标为 `FAULTED`（不影响兄弟插件）。修复代码或调整参数后点击「重试 / 重载」或保存新配置即可恢复。
+- **插件进入 `FAULTED`（熔断）如何恢复？**：`evaluate` 连续 3 次抛错、单帧超预算（`150ms`）或触发实盘死循环看门狗（`2000ms`，带宿主 I/O 排空宽限防主线程卡顿误杀），以及生命周期钩子超时（`8000ms`），插件会被自动卸载并标为 `FAULTED`（不影响兄弟插件；实盘偶发单次超时后若下一帧恢复正常则自动清零计数）。修复代码或调整参数后点击「重试 / 重载」或保存新配置即可恢复。
 - **为什么在 `evaluate` 里读不到 `ctx.secrets`？**：`secret` 字段仅下发给实盘异步/生命周期钩子（`onInit`、`onDayStart`、`onConfigChange`、`onSchedule`、`onAlert`），不传入策略热路径与回放模式。
 - **单文件如何安全分享给他人？**：直接把 `.js` / `.cjs` 文件发给对方即可。你的个人参数、单股成本价和 `secret` 密钥全部保存在本机 SQLite / `safeStorage` 中，绝不会写入 `.js` 源码文件。

@@ -2550,6 +2550,82 @@ describe('PollingScheduler', () => {
       db.close();
     }
   });
+
+  it('respects configurable retentionTradingDays during POST_MARKET (skips pruning when null, prunes to custom N days)', async () => {
+    const db = new AppDatabase(':memory:');
+    try {
+      const openDates = [
+        '2026-11-16',
+        '2026-11-17',
+        '2026-11-18',
+        '2026-11-19',
+        '2026-11-20',
+        '2026-11-23',
+        '2026-11-24',
+        '2026-11-25',
+      ];
+      db.upsertTradingDays(openDates.map((date) => ({ date, isOpen: true })));
+      for (const date of openDates) {
+        db.upsertIntradayBars([
+          {
+            symbol: '000001.SH',
+            tradeDate: date,
+            minuteIndex: 0,
+            minuteStr: '09:30',
+            price: 3300,
+            cumVolume: 1000,
+            cumTurnover: 100e8,
+            barTurnover: 100e8,
+            source: 'tencent',
+          },
+        ]);
+      }
+
+      const nowMs = shanghaiToTimestampMs('2026-11-25', 15, 10, 0);
+      const emptyProvider = createFakeProvider('tencent');
+
+      // 1) retentionTradingDays = null（无限保留）：盘后不删除任何旧交易日
+      const unlimitedScheduler = new PollingScheduler({
+        database: db,
+        primarySnapshotProvider: emptyProvider,
+        secondarySnapshotProvider: createFakeProvider('sina'),
+        hithinkProvider: createFakeHithink({ configured: false }),
+        primaryIntradayProvider: emptyProvider,
+        secondaryIntradayProvider: createFakeProvider('eastmoney'),
+        retentionTradingDays: null,
+        nowFn: () => nowMs,
+        sleepFn: async () => {},
+        backfillDelayMs: 0,
+      });
+      await unlimitedScheduler.tickOnce();
+      expect(db.getRetentionStats().distinctBarDatesCount).toBe(8);
+
+      // 1b) 盘后从「无限保留」改短为 5 天并立刻 refreshNow：防误删机制应阻止当日瞬时删库
+      unlimitedScheduler.updateRetentionTradingDays(5);
+      await unlimitedScheduler.tickOnce();
+      expect(db.getRetentionStats().distinctBarDatesCount).toBe(8);
+
+      // 2) 新实例或次日盘后以 retentionTradingDays = 5 触发清理：仅保留最近 5 个开市日（11-19..11-25）
+      const customScheduler = new PollingScheduler({
+        database: db,
+        primarySnapshotProvider: emptyProvider,
+        secondarySnapshotProvider: createFakeProvider('sina'),
+        hithinkProvider: createFakeHithink({ configured: false }),
+        primaryIntradayProvider: emptyProvider,
+        secondaryIntradayProvider: createFakeProvider('eastmoney'),
+        retentionTradingDays: 5,
+        nowFn: () => nowMs,
+        sleepFn: async () => {},
+        backfillDelayMs: 0,
+      });
+      await customScheduler.tickOnce();
+      expect(db.getRetentionStats().distinctBarDatesCount).toBe(5);
+      expect(db.getIntradayBars('000001.SH', '2026-11-18')).toHaveLength(0);
+      expect(db.getIntradayBars('000001.SH', '2026-11-19')).toHaveLength(1);
+    } finally {
+      db.close();
+    }
+  });
 });
 
 // 真实调度、回补、分钟聚合、引擎和 SQLite；仅替换外部行情和时钟。

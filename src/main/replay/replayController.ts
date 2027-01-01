@@ -43,6 +43,12 @@ import type {
   WorkerReplayStepFrameInput,
   WorkerReplaySymbolDayData,
 } from '../plugins';
+import {
+  mapMultiDayBaselineToPluginDto,
+  mapPredictionProfileToPluginDto,
+} from '../../shared/pluginDtoMapper';
+import { loadMarketTotalMultiDayBaseline } from '../storage/baselineLoader';
+import { loadMarketTotalPredictionProfile } from '../storage/predictionProfileLoader';
 import type { AppDatabase } from '../storage/database';
 import { sanitizeMonitorConfig } from '../storage/monitorSettingsStore';
 import { observationStep, StrategyReplay } from './strategyReplay';
@@ -1200,6 +1206,14 @@ export class InteractiveReplayController {
       };
     });
 
+    // 严格仅读取回放交易日之前（< tradeDate）的历史完整交易日构建大盘多日基线，绝对防前视泄露
+    const marketTotalBaseline5d = mapMultiDayBaselineToPluginDto(
+      loadMarketTotalMultiDayBaseline(this.db, tradeDate)
+    );
+    const marketTotalPredictionProfile10d = mapPredictionProfileToPluginDto(
+      loadMarketTotalPredictionProfile(this.db, tradeDate)
+    );
+
     return {
       generation,
       tradeDate,
@@ -1209,6 +1223,8 @@ export class InteractiveReplayController {
       indices,
       watchlist,
       steps,
+      marketTotalBaseline5d,
+      marketTotalPredictionProfile10d,
     };
   }
 

@@ -3,25 +3,38 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   DEFAULT_AUTO_CHECK_UPDATE,
-  GITHUB_LATEST_RELEASE_API_URL,
+  DEFAULT_UPDATE_MIRROR_PREFERENCE,
+  GITHUB_LATEST_MANIFEST_DOWNLOAD_URL,
   SETTING_AUTO_CHECK_UPDATE,
+  SETTING_UPDATE_FORCE_FULL_VERSION,
+  SETTING_UPDATE_HIGHEST_SEEN_VERSION,
+  SETTING_UPDATE_MIRROR_PREFERENCE,
   UPDATE_CACHE_DIRNAME,
   UPDATE_LAST_ERROR_FILENAME,
+  UPDATE_STARTUP_HEALTH_FILENAME,
 } from '../../shared/constants';
 import type {
   ReleaseUpdateInfo,
   UpdateDownloadProgress,
+  UpdateMirrorId,
+  UpdateMirrorPreference,
   UpdatePhase,
   UpdatePlatformStrategy,
   UpdateState,
 } from '../../shared/types';
 import {
-  isNewerVersion,
-  isSafeExternalHttpsUrl,
-  parseGitHubRelease,
-  parseSha256Sums,
-  resolvePlatformStrategy,
-} from './releaseUtils';
+  isConfiguredMirrorBaseUrl,
+  normalizeMirrorBaseUrl,
+  resolveUpdateMirrorBaseUrl,
+} from '../../shared/updateMirrorConfig';
+import {
+  buildManifestUrlCandidates,
+  normalizeUpdateMirrorPreference,
+  parseUpdateManifest,
+  type UpdateManifestPayload,
+} from './manifestParser';
+import { rawFs } from './rawFs';
+import { compareSemver, isNewerVersion, parseSemver, resolvePlatformStrategy } from './releaseUtils';
 import {
   ResumableDownloadTask,
   computeFileSha256,
@@ -29,17 +42,30 @@ import {
   inspectCachedDownload,
   type FetchLike,
 } from './resumableDownloader';
+import { readLocalRuntimeMeta, resolveUpdateDeliverySelection } from './runtimeMeta';
 import {
-  buildWindowsSwapCommand,
+  buildWindowsIncrementalSwapScript,
+  buildWindowsSwapScript,
   checkWindowsInstallEligibility,
+  extractAndValidateWindowsIncrementalZip,
   extractWindowsZipToStaging,
+  validateWindowsIncrementalStagingDir,
   validateWindowsStagingDir,
+  writeAndBuildWindowsDetachedPsLauncherCommand,
   type DetachedSpawnCommand,
 } from './windowsUpdater';
 
 export interface UpdateSettingsStoreLike {
   getSetting<T = unknown>(key: string): T | null;
   setSetting(key: string, value: unknown): void;
+}
+
+export interface UpdateDownloaderTimingOptions {
+  connectTimeoutMs?: number;
+  lowSpeedWarmupMs?: number;
+  lowSpeedWindowMs?: number;
+  lowSpeedThresholdBytesPerSec?: number;
+  nowFn?: () => number;
 }
 
 export interface UpdateServiceOptions {
@@ -51,12 +77,23 @@ export interface UpdateServiceOptions {
   execPath: string;
   userDataDir: string;
   pid: number;
-  apiUrl?: string;
+  /** 可覆盖默认 Cloudflare Workers 镜像根地址（空串代表未配置镜像） */
+  mirrorBaseUrl?: string | null;
+  /** 可覆盖 GitHub latest.json 下载地址（用于单测） */
+  githubManifestUrl?: string;
+  /** 可覆盖 GitHub Release 资产下载根地址（用于单测） */
+  githubDownloadBaseUrl?: string;
+  /** 可覆盖 Electron resources 目录（默认取 process.resourcesPath） */
+  resourcesDir?: string;
+  /** 可覆盖当前运行 Electron 版本（默认取 process.versions.electron） */
+  electronVersion?: string;
   startupDelayMs?: number;
   fetchImpl?: FetchLike;
   allowInsecureHttpForTest?: boolean;
   skipInstallWriteProbeForTest?: boolean;
+  downloaderTiming?: UpdateDownloaderTimingOptions;
   extractZip?: (zipPath: string, stagingDir: string) => Promise<void>;
+  extractIncrementalZip?: (zipPath: string, stagingDir: string) => Promise<void>;
   spawnDetached?: (cmd: DetachedSpawnCommand) => void | Promise<void>;
   openPath?: (targetPath: string) => Promise<string>;
   showItemInFolder?: (targetPath: string) => void;
@@ -67,35 +104,73 @@ export interface UpdateServiceOptions {
 
 interface LastApplyErrorRecord {
   version?: string;
+  mode?: 'incremental' | 'full';
+  reason?: string;
   message?: string;
   timestamp?: number;
 }
 
+interface CachedManifestEntry {
+  etag: string;
+  manifest: UpdateManifestPayload;
+}
+
 const DEFAULT_STARTUP_DELAY_MS = 4000;
-const API_REQUEST_TIMEOUT_MS = 12_000;
 const MAC_DMG_GUIDANCE =
   '已打开安装包 (.dmg)，请将「A股能量看板」拖入「应用程序 (Applications)」文件夹完成覆盖替换，然后重新启动应用。';
 
+/**
+ * 执行短生命周期 Windows Start-Process 启动器，由其拉起真正独立脱离的 PowerShell 更新进程：
+ * - 不对 powershell.exe 传入 detached: true，避免 libuv 附带 DETACHED_PROCESS 导致 Windows PowerShell 5.1
+ *   ConsoleHost 在无控制台宿主下静默以退出码 0 夭折；
+ * - 等待外层 Start-Process 启动器以退出码 0 返回后才继续退出主进程；若启动失败直接把 stderr 抛给 UI。
+ */
 function defaultSpawnDetached(cmd: DetachedSpawnCommand): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     const child = spawn(cmd.command, cmd.args, {
-      detached: true,
-      stdio: 'ignore',
+      detached: false,
+      stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: true,
     });
-    const onError = (err: Error) => {
-      child.removeListener('spawn', onSpawn);
-      reject(err);
+    let stderr = '';
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      if (stderr.length < 2000) {
+        stderr += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      }
+    });
+
+    let settled = false;
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutTimer);
+      if (err) {
+        reject(err);
+      } else {
+        resolve();
+      }
     };
-    const onSpawn = () => {
-      child.removeListener('error', onError);
-      // 绑定兜底 error 监听，防止后续异步错误冒泡为主进程未捕获异常
-      child.on('error', () => {});
-      child.unref();
-      resolve();
-    };
-    child.once('error', onError);
-    child.once('spawn', onSpawn);
+
+    const timeoutTimer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        // 忽略超时终止异常
+      }
+      finish(new Error('启动更新脚本进程超时（> 15s）'));
+    }, 15_000);
+
+    child.once('error', (err) => finish(err));
+    child.once('exit', (code) => {
+      if (code === 0) {
+        finish();
+      } else {
+        const detail = stderr.trim().slice(0, 300);
+        finish(
+          new Error(`启动更新脚本失败（退出码 ${String(code)}${detail ? `：${detail}` : ''}）`)
+        );
+      }
+    });
   });
 }
 
@@ -113,43 +188,99 @@ function sanitizeVersionDirName(version: string): string {
   return version.replace(/[^0-9A-Za-z._-]/g, '_');
 }
 
+function resolveDefaultResourcesDir(execPath: string): string {
+  const procWithResources = process as NodeJS.Process & { resourcesPath?: string };
+  if (typeof procWithResources.resourcesPath === 'string' && procWithResources.resourcesPath.trim()) {
+    return procWithResources.resourcesPath;
+  }
+  return path.join(path.dirname(execPath), 'resources');
+}
+
 /**
  * 主进程应用更新服务：
- * - 管理 GitHub Release 静默/手动检查与 ETag 缓存
- * - 管理 HTTP Range 断点续传下载、暂停/恢复/取消与 SHA-256 校验
- * - Windows 端执行预解压校验与脱离主进程的安全替换/回滚；macOS 端执行 M1 策略打开 .dmg
+ * - 统一拉取明文 latest.json（Cloudflare Workers 免费反代优先 -> GitHub Release 兜底）
+ * - 支持多源容灾、低速熔断、跨源无缝续传与整文件 SHA-256 校验
+ * - 支持 Windows 运行时指纹自动匹配增量更新、持久化强制全量兜底与脱离主进程替换回滚
  */
 export class UpdateService {
   private readonly opts: UpdateServiceOptions;
   private readonly strategy: UpdatePlatformStrategy;
   private readonly fetchImpl: FetchLike;
-  private readonly apiUrl: string;
+  private readonly mirrorBaseUrl: string;
+  private readonly cloudflareMirrorConfigured: boolean;
+  private readonly githubManifestUrl: string;
+  private readonly resourcesDir: string;
+  private readonly electronVersion: string;
   private readonly updatesRootDir: string;
   private readonly lastErrorPath: string;
+  private readonly healthMarkerPath: string;
 
   private state: UpdateState;
   private activeTask: ResumableDownloadTask | null = null;
-  private preDownloadAbortController: AbortController | null = null;
-  private preDownloadIntent: 'none' | 'pause' | 'cancel' = 'none';
   private startupTimer: ReturnType<typeof setTimeout> | null = null;
-  private lastReleaseEtag: string | null = null;
-  private hasCachedRelease = false;
-  private lastCachedRelease: ReleaseUpdateInfo | null = null;
-  /** 本次运行周期内已从远端 SHA256SUMS.txt 核验过的 `${version}:${assetName}`，跨重启初始为 null */
-  private verifiedSha256SumsAssetKey: string | null = null;
+  private readonly manifestEtagCache = new Map<string, CachedManifestEntry>();
+  private lastParsedManifest: UpdateManifestPayload | null = null;
+  private lastManifestSource: UpdateMirrorId | null = null;
+  private highestSeenVersion: string;
+  private forceFullVersion: string | null;
   private disposed = false;
 
   constructor(options: UpdateServiceOptions) {
     this.opts = options;
     this.strategy = resolvePlatformStrategy(options.platform, options.arch);
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
-    this.apiUrl = options.apiUrl ?? GITHUB_LATEST_RELEASE_API_URL;
+    this.mirrorBaseUrl = normalizeMirrorBaseUrl(
+      options.mirrorBaseUrl !== undefined ? options.mirrorBaseUrl : resolveUpdateMirrorBaseUrl()
+    );
+    this.cloudflareMirrorConfigured = options.allowInsecureHttpForTest
+      ? Boolean(this.mirrorBaseUrl && /^https?:\/\//i.test(this.mirrorBaseUrl))
+      : isConfiguredMirrorBaseUrl(this.mirrorBaseUrl);
+    this.githubManifestUrl = options.githubManifestUrl ?? GITHUB_LATEST_MANIFEST_DOWNLOAD_URL;
+    this.resourcesDir = options.resourcesDir ?? resolveDefaultResourcesDir(options.execPath);
+    this.electronVersion =
+      options.electronVersion !== undefined
+        ? options.electronVersion.trim()
+        : (process.versions.electron ?? '');
     this.updatesRootDir = path.join(options.userDataDir, UPDATE_CACHE_DIRNAME);
     this.lastErrorPath = path.join(this.updatesRootDir, UPDATE_LAST_ERROR_FILENAME);
+    this.healthMarkerPath = path.join(this.updatesRootDir, UPDATE_STARTUP_HEALTH_FILENAME);
 
     const storedAutoCheck = options.database.getSetting<unknown>(SETTING_AUTO_CHECK_UPDATE);
     const autoCheckOnStartup =
       typeof storedAutoCheck === 'boolean' ? storedAutoCheck : DEFAULT_AUTO_CHECK_UPDATE;
+
+    const storedMirrorPref = options.database.getSetting<unknown>(SETTING_UPDATE_MIRROR_PREFERENCE);
+    const mirrorPreference =
+      storedMirrorPref !== null && storedMirrorPref !== undefined
+        ? normalizeUpdateMirrorPreference(storedMirrorPref)
+        : DEFAULT_UPDATE_MIRROR_PREFERENCE;
+
+    // 持久化已见过的最高版本（只增不减，不低于当前运行版本）
+    const storedHighest = options.database.getSetting<unknown>(SETTING_UPDATE_HIGHEST_SEEN_VERSION);
+    const parsedCurrent = parseSemver(options.currentVersion)?.normalized ?? options.currentVersion;
+    const parsedStoredHighest =
+      typeof storedHighest === 'string' ? (parseSemver(storedHighest)?.normalized ?? null) : null;
+    this.highestSeenVersion =
+      parsedStoredHighest && isNewerVersion(parsedStoredHighest, parsedCurrent)
+        ? parsedStoredHighest
+        : parsedCurrent;
+
+    const storedForceFull = options.database.getSetting<unknown>(SETTING_UPDATE_FORCE_FULL_VERSION);
+    this.forceFullVersion =
+      typeof storedForceFull === 'string' && parseSemver(storedForceFull)
+        ? parseSemver(storedForceFull)!.normalized
+        : null;
+
+    // 若上一次退出增量替换失败回滚，自动持久化锁定该目标版本改用全量包，防止死循环
+    const lastErrorRecord = this.readLastApplyErrorRecord();
+    if (
+      lastErrorRecord?.mode === 'incremental' &&
+      typeof lastErrorRecord.version === 'string' &&
+      parseSemver(lastErrorRecord.version) &&
+      isNewerVersion(lastErrorRecord.version, parsedCurrent)
+    ) {
+      this.setForceFullVersion(parseSemver(lastErrorRecord.version)!.normalized);
+    }
 
     const installCheck = this.evaluateInstallCapability();
 
@@ -160,6 +291,11 @@ export class UpdateService {
       isDev: !options.isPackaged,
       strategy: this.strategy,
       autoCheckOnStartup,
+      mirrorPreference,
+      cloudflareMirrorConfigured: this.cloudflareMirrorConfigured,
+      activeMirror: null,
+      incrementalFallbackReason: null,
+      fallbackNotice: null,
       phase: 'idle',
       hasUpdate: false,
       release: null,
@@ -170,7 +306,7 @@ export class UpdateService {
       canInstall: installCheck.canInstall,
       installBlockedReason: installCheck.reason,
       macInstallGuidance: null,
-      lastApplyFailureMessage: this.readLastApplyFailureMessage(),
+      lastApplyFailureMessage: this.formatLastApplyErrorMessage(lastErrorRecord),
     };
   }
 
@@ -180,7 +316,22 @@ export class UpdateService {
       release: this.state.release
         ? {
             ...this.state.release,
-            asset: this.state.release.asset ? { ...this.state.release.asset } : null,
+            asset: this.state.release.asset
+              ? {
+                  ...this.state.release.asset,
+                  mirrors: this.state.release.asset.mirrors
+                    ? this.state.release.asset.mirrors.map((m) => ({ ...m }))
+                    : undefined,
+                }
+              : null,
+            fallbackFullAsset: this.state.release.fallbackFullAsset
+              ? {
+                  ...this.state.release.fallbackFullAsset,
+                  mirrors: this.state.release.fallbackFullAsset.mirrors
+                    ? this.state.release.fallbackFullAsset.mirrors.map((m) => ({ ...m }))
+                    : undefined,
+                }
+              : null,
           }
         : null,
       progress: this.state.progress ? { ...this.state.progress } : null,
@@ -213,6 +364,88 @@ export class UpdateService {
     return this.getState();
   }
 
+  /** 切换更新下载源偏好（自动优选 / 仅 Cloudflare / 仅 GitHub），忙碌态拒绝切换 */
+  setMirrorPreference(preference: UpdateMirrorPreference): UpdateState {
+    const normalized = normalizeUpdateMirrorPreference(preference);
+    if (isBusyPhase(this.state.phase)) {
+      return this.getState();
+    }
+    this.opts.database.setSetting(SETTING_UPDATE_MIRROR_PREFERENCE, normalized);
+
+    // 若已持有最新清单，使用新偏好 normalized 同步重算候选下载 URL，并在错误态可恢复时退出错误态
+    if (this.lastParsedManifest && this.state.hasUpdate && this.state.release) {
+      const rebuilt = this.buildReleaseInfoFromManifest(
+        this.lastParsedManifest,
+        this.lastManifestSource,
+        false,
+        normalized
+      );
+      let nextPhase = this.state.phase;
+      let nextProgress = this.state.progress;
+      let nextDownloadedPath = this.state.downloadedFilePath;
+
+      if (
+        this.state.phase === 'error' &&
+        rebuilt.release.asset &&
+        rebuilt.release.asset.mirrors &&
+        rebuilt.release.asset.mirrors.length > 0
+      ) {
+        const cached = inspectCachedDownload({
+          targetDir: rebuilt.versionDir,
+          version: rebuilt.release.version,
+          assetName: rebuilt.release.asset.name,
+          expectedSize: rebuilt.release.asset.size,
+        });
+        if (cached.status === 'ready') {
+          nextPhase = 'ready';
+          nextDownloadedPath = cached.filePath;
+          nextProgress = {
+            receivedBytes: cached.receivedBytes,
+            totalBytes: cached.totalBytes,
+            percent: 100,
+            bytesPerSecond: 0,
+            resumedFromBytes: cached.receivedBytes,
+          };
+        } else if (cached.status === 'paused') {
+          nextPhase = 'paused';
+          nextDownloadedPath = null;
+          nextProgress = {
+            receivedBytes: cached.receivedBytes,
+            totalBytes: cached.totalBytes,
+            percent:
+              cached.totalBytes && cached.totalBytes > 0
+                ? Math.min(100, Math.round((cached.receivedBytes / cached.totalBytes) * 1000) / 10)
+                : null,
+            bytesPerSecond: 0,
+            resumedFromBytes: cached.receivedBytes,
+          };
+        } else {
+          nextPhase = 'available';
+          nextDownloadedPath = null;
+          nextProgress = null;
+        }
+      }
+
+      this.patchState({
+        mirrorPreference: normalized,
+        phase: nextPhase,
+        release: rebuilt.release,
+        progress: nextProgress,
+        downloadedFilePath: nextDownloadedPath,
+        incrementalFallbackReason: rebuilt.release.incrementalFallbackReason ?? null,
+        fallbackNotice: null,
+        error: nextPhase === 'error' ? this.state.error : null,
+      });
+      return this.getState();
+    }
+
+    this.patchState({
+      mirrorPreference: normalized,
+      fallbackNotice: null,
+    });
+    return this.getState();
+  }
+
   dismissLastError(): UpdateState {
     try {
       if (fs.existsSync(this.lastErrorPath)) {
@@ -225,7 +458,7 @@ export class UpdateService {
     return this.getState();
   }
 
-  /** 查询最新正式 GitHub Release 并同步本地缓存续传状态 */
+  /** 查询最新正式版本统一清单 latest.json 并同步本地缓存续传状态 */
   async checkForUpdates(options?: { silent?: boolean }): Promise<UpdateState> {
     if (this.disposed || isBusyPhase(this.state.phase)) {
       return this.getState();
@@ -236,57 +469,78 @@ export class UpdateService {
       phase: 'checking',
       error: null,
       macInstallGuidance: null,
+      fallbackNotice: null,
     });
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), API_REQUEST_TIMEOUT_MS);
-
     try {
-      const headers: Record<string, string> = {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': `ashare-volpulse/${this.opts.currentVersion}`,
-      };
-      if (this.lastReleaseEtag && this.hasCachedRelease) {
-        headers['If-None-Match'] = this.lastReleaseEtag;
-      }
-
-      const response = await this.fetchImpl(this.apiUrl, {
-        method: 'GET',
-        headers,
-        signal: controller.signal,
+      const candidates = buildManifestUrlCandidates({
+        mirrorBaseUrl: this.mirrorBaseUrl,
+        preference: this.state.mirrorPreference,
+        githubManifestUrl: this.githubManifestUrl,
+        allowInsecureHttpForTest: this.opts.allowInsecureHttpForTest,
       });
 
-      let parsedRelease: ReleaseUpdateInfo | null = null;
-      if (response.status === 304 && this.hasCachedRelease) {
-        parsedRelease = this.lastCachedRelease;
-      } else if (response.status === 404) {
-        this.patchState({
-          phase: 'up-to-date',
-          hasUpdate: false,
-          release: null,
-          progress: null,
-          downloadedFilePath: null,
-          lastCheckedAt: Date.now(),
-          error: null,
-        });
-        return this.getState();
-      } else if (response.status === 403 || response.status === 429) {
-        throw new Error('GitHub API 请求频率受限，请稍后再试。');
-      } else if (!response.ok) {
-        throw new Error(`检查更新失败（GitHub API HTTP ${response.status}）`);
-      } else {
-        const json: unknown = await response.json();
-        parsedRelease = parseGitHubRelease(json, this.opts.platform, this.opts.arch);
-        const respEtag = response.headers.get('etag');
-        if (respEtag?.trim()) {
-          this.lastReleaseEtag = respEtag.trim();
-          this.hasCachedRelease = true;
-          this.lastCachedRelease = parsedRelease;
+      if (candidates.length === 0) {
+        throw new Error(
+          '当前构建未配置 Cloudflare 镜像域名，请切换为「自动优选」或「仅 GitHub 官方」。'
+        );
+      }
+
+      let winningManifest: UpdateManifestPayload | null = null;
+      let winningSource: UpdateMirrorId | null = null;
+      let checkFallbackNotice: string | null = null;
+      let lastErr: unknown = null;
+
+      for (let i = 0; i < candidates.length; i++) {
+        const candidate = candidates[i];
+        const hasNext = i < candidates.length - 1;
+        try {
+          const manifest = await this.fetchSingleManifest(candidate.url, candidate.timeoutMs);
+
+          // 轻量防边缘缓存陈旧：auto 模式下若 Cloudflare 返回比已见过最高版本更老的清单，继续尝试 GitHub
+          if (
+            candidate.id === 'cloudflare' &&
+            this.state.mirrorPreference === 'auto' &&
+            hasNext &&
+            compareSemver(manifest.version, this.highestSeenVersion) < 0
+          ) {
+            lastErr = new Error(
+              `Cloudflare 镜像清单版本（v${manifest.version}）低于已知最新版本（v${this.highestSeenVersion}）`
+            );
+            checkFallbackNotice = 'Cloudflare 镜像缓存滞后，已自动切换至 GitHub 官方源检查';
+            continue;
+          }
+
+          winningManifest = manifest;
+          winningSource = candidate.id;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (hasNext) {
+            checkFallbackNotice = `${candidate.label}检查失败，已自动回退至${candidates[i + 1].label}`;
+            continue;
+          }
         }
       }
 
+      if (!winningManifest || !winningSource) {
+        throw lastErr ?? new Error('检查更新失败，请稍后重试。');
+      }
+
       const checkedAt = Date.now();
-      if (!parsedRelease || !isNewerVersion(parsedRelease.version, this.opts.currentVersion)) {
+      this.lastParsedManifest = winningManifest;
+      this.lastManifestSource = winningSource;
+
+      if (isNewerVersion(winningManifest.version, this.highestSeenVersion)) {
+        this.highestSeenVersion = winningManifest.version;
+        this.opts.database.setSetting(
+          SETTING_UPDATE_HIGHEST_SEEN_VERSION,
+          this.highestSeenVersion
+        );
+      }
+
+      if (!isNewerVersion(winningManifest.version, this.opts.currentVersion)) {
+        this.setForceFullVersion(null);
         this.cleanupStaleVersionDirs(null);
         this.patchState({
           phase: 'up-to-date',
@@ -294,36 +548,41 @@ export class UpdateService {
           release: null,
           progress: null,
           downloadedFilePath: null,
+          activeMirror: winningSource,
+          incrementalFallbackReason: null,
+          fallbackNotice: checkFallbackNotice,
           lastCheckedAt: checkedAt,
           error: null,
         });
         return this.getState();
       }
 
-      this.cleanupStaleVersionDirs(parsedRelease.version);
+      // 发现新的目标版本时清理旧版本的强制全量标记
+      if (this.forceFullVersion && this.forceFullVersion !== winningManifest.version) {
+        this.setForceFullVersion(null);
+      }
 
-      const versionDir = this.getVersionCacheDir(parsedRelease.version);
+      this.cleanupStaleVersionDirs(winningManifest.version);
+      const { release, versionDir } = this.buildReleaseInfoFromManifest(
+        winningManifest,
+        winningSource,
+        false
+      );
       const installCheck = this.evaluateInstallCapability();
 
-      if (parsedRelease.asset) {
+      if (release.asset) {
         const cached = inspectCachedDownload({
           targetDir: versionDir,
-          version: parsedRelease.version,
-          assetName: parsedRelease.asset.name,
-          expectedSize: parsedRelease.asset.size,
+          version: release.version,
+          assetName: release.asset.name,
+          expectedSize: release.asset.size,
         });
 
         if (cached.status === 'ready') {
           this.patchState({
             phase: 'ready',
             hasUpdate: true,
-            release: {
-              ...parsedRelease,
-              asset: {
-                ...parsedRelease.asset,
-                sha256: cached.meta.expectedSha256 ?? parsedRelease.asset.sha256,
-              },
-            },
+            release,
             progress: {
               receivedBytes: cached.receivedBytes,
               totalBytes: cached.totalBytes,
@@ -332,6 +591,9 @@ export class UpdateService {
               resumedFromBytes: cached.receivedBytes,
             },
             downloadedFilePath: cached.filePath,
+            activeMirror: winningSource,
+            incrementalFallbackReason: release.incrementalFallbackReason ?? null,
+            fallbackNotice: checkFallbackNotice,
             lastCheckedAt: checkedAt,
             error: null,
             canInstall: installCheck.canInstall,
@@ -348,13 +610,7 @@ export class UpdateService {
           this.patchState({
             phase: 'paused',
             hasUpdate: true,
-            release: {
-              ...parsedRelease,
-              asset: {
-                ...parsedRelease.asset,
-                sha256: cached.meta?.expectedSha256 ?? parsedRelease.asset.sha256,
-              },
-            },
+            release,
             progress: {
               receivedBytes: cached.receivedBytes,
               totalBytes: cached.totalBytes,
@@ -363,6 +619,9 @@ export class UpdateService {
               resumedFromBytes: cached.receivedBytes,
             },
             downloadedFilePath: null,
+            activeMirror: winningSource,
+            incrementalFallbackReason: release.incrementalFallbackReason ?? null,
+            fallbackNotice: checkFallbackNotice,
             lastCheckedAt: checkedAt,
             error: null,
             canInstall: installCheck.canInstall,
@@ -375,9 +634,12 @@ export class UpdateService {
       this.patchState({
         phase: 'available',
         hasUpdate: true,
-        release: parsedRelease,
+        release,
         progress: null,
         downloadedFilePath: null,
+        activeMirror: winningSource,
+        incrementalFallbackReason: release.incrementalFallbackReason ?? null,
+        fallbackNotice: checkFallbackNotice,
         lastCheckedAt: checkedAt,
         error: null,
         canInstall: installCheck.canInstall,
@@ -387,7 +649,6 @@ export class UpdateService {
     } catch (err: unknown) {
       const errMsg = this.formatNetworkError(err);
       if (prevState.hasUpdate && prevState.release) {
-        // 已有新版本状态（如 ready / paused / available）时检查失败不覆盖已有阶段与操作按钮
         this.patchState({
           phase: prevState.phase,
           error: options?.silent ? prevState.error : errMsg,
@@ -406,21 +667,44 @@ export class UpdateService {
         });
       }
       return this.getState();
-    } finally {
-      clearTimeout(timer);
     }
   }
 
-  /** 开始或恢复断点续传下载，下载完成后自动拉取 SHA256SUMS.txt 校验 */
-  async startDownload(): Promise<UpdateState> {
+  /** 开始或恢复多源断点续传下载；支持 forceFullPackage 一键切换至全量安装包并持久化 */
+  async startDownload(options?: { forceFullPackage?: boolean }): Promise<UpdateState> {
     if (this.disposed || isBusyPhase(this.state.phase)) {
       return this.getState();
     }
-    const release = this.state.release;
+    let release = this.state.release;
     if (!this.state.hasUpdate || !release) {
       this.patchState({ phase: 'error', error: '当前没有可下载的新版本，请先检查更新。' });
       return this.getState();
     }
+
+    // 显式强制全量：持久化该版本标记并清理增量包残留缓存
+    if (options?.forceFullPackage && release.fallbackFullAsset) {
+      if (release.asset) {
+        this.cleanupCachedAssetFiles(release.version, release.asset.name);
+      }
+      this.setForceFullVersion(release.version);
+      const fullAsset = release.fallbackFullAsset;
+      const reason = '已切换为全量安装包下载。';
+      release = {
+        ...release,
+        asset: fullAsset,
+        fallbackFullAsset: null,
+        incrementalFallbackReason: reason,
+      };
+      this.patchState({
+        release,
+        progress: null,
+        downloadedFilePath: null,
+        incrementalFallbackReason: reason,
+        fallbackNotice: null,
+        error: null,
+      });
+    }
+
     if (!release.asset) {
       this.patchState({
         phase: 'available',
@@ -430,68 +714,68 @@ export class UpdateService {
     }
 
     const asset = release.asset;
-    const versionDir = this.getVersionCacheDir(release.version);
+    if (!asset.mirrors || asset.mirrors.length === 0) {
+      this.patchState({
+        phase: 'error',
+        error: '当前构建未配置 Cloudflare 镜像域名，请切换为「自动优选」或「仅 GitHub 官方」。',
+      });
+      return this.getState();
+    }
 
+    const expectedSha256 = asset.sha256?.trim().toLowerCase() ?? '';
+    if (!/^[0-9a-f]{64}$/.test(expectedSha256)) {
+      this.patchState({
+        phase: 'error',
+        error: '更新清单缺少有效的 SHA-256 校验值，已拒绝下载。',
+      });
+      return this.getState();
+    }
+
+    const versionDir = this.getVersionCacheDir(release.version);
     const initialProgress: UpdateDownloadProgress = this.state.progress ?? {
       receivedBytes: 0,
       totalBytes: asset.size > 0 ? asset.size : null,
       percent: 0,
       bytesPerSecond: 0,
       resumedFromBytes: 0,
+      activeMirrorId: asset.mirrors[0].id,
+      activeMirrorLabel: asset.mirrors[0].label,
+      fallbackNotice: null,
     };
 
-    this.preDownloadIntent = 'none';
     this.patchState({
       phase: 'downloading',
+      activeMirror: asset.mirrors[0].id,
+      fallbackNotice: null,
       error: null,
       macInstallGuidance: null,
       progress: initialProgress,
     });
 
     try {
-      let expectedSha256 = asset.sha256;
-      const assetKey = `${release.version}:${asset.name}`;
-      if (!expectedSha256 || this.verifiedSha256SumsAssetKey !== assetKey) {
-        const preController = new AbortController();
-        this.preDownloadAbortController = preController;
-        try {
-          expectedSha256 = await this.resolveExpectedSha256(asset, preController.signal);
-          this.verifiedSha256SumsAssetKey = assetKey;
-        } finally {
-          if (this.preDownloadAbortController === preController) {
-            this.preDownloadAbortController = null;
-          }
-        }
-      }
-
-      // 在拉取 SHA256SUMS.txt 期间若用户触发了暂停/取消或应用正在销毁，立即收敛且不再启动下载任务
-      if (this.disposed || this.preDownloadIntent !== 'none') {
-        return this.settlePreDownloadInterruption(versionDir, release.version, asset.name, asset.size);
-      }
-
-      if (this.state.release?.asset && this.state.release.version === release.version) {
-        this.patchState({
-          release: {
-            ...this.state.release,
-            asset: { ...this.state.release.asset, sha256: expectedSha256 },
-          },
-        });
-      }
-
+      const timing = this.opts.downloaderTiming;
       const task = new ResumableDownloadTask({
         targetDir: versionDir,
         version: release.version,
         assetName: asset.name,
-        downloadUrl: asset.downloadUrl,
+        downloadUrl: asset.mirrors[0].url,
+        mirrors: asset.mirrors,
         expectedSize: asset.size,
         expectedSha256,
         userAgent: `ashare-volpulse/${this.opts.currentVersion}`,
         fetchImpl: this.fetchImpl,
         allowInsecureHttpForTest: this.opts.allowInsecureHttpForTest,
+        connectTimeoutMs: timing?.connectTimeoutMs,
+        lowSpeedWarmupMs: timing?.lowSpeedWarmupMs,
+        lowSpeedWindowMs: timing?.lowSpeedWindowMs,
+        lowSpeedThresholdBytesPerSec: timing?.lowSpeedThresholdBytesPerSec,
+        nowFn: timing?.nowFn,
         onProgress: (progress) => {
           if (this.activeTask !== task) return;
           this.patchState({
             phase: 'downloading',
+            activeMirror: progress.activeMirrorId ?? this.state.activeMirror,
+            fallbackNotice: progress.fallbackNotice ?? this.state.fallbackNotice,
             progress,
           });
         },
@@ -514,12 +798,15 @@ export class UpdateService {
             : null;
         this.patchState({
           phase: 'paused',
+          activeMirror: result.activeMirrorId ?? this.state.activeMirror,
+          fallbackNotice: result.fallbackNotice ?? this.state.fallbackNotice,
           progress: {
             receivedBytes: result.receivedBytes,
             totalBytes: result.totalBytes,
             percent,
             bytesPerSecond: 0,
             resumedFromBytes: result.receivedBytes,
+            activeMirrorId: result.activeMirrorId ?? this.state.activeMirror,
           },
           error: null,
         });
@@ -528,18 +815,22 @@ export class UpdateService {
           phase: 'available',
           progress: null,
           downloadedFilePath: null,
+          fallbackNotice: null,
           error: null,
         });
       } else if (result.status === 'completed' && result.filePath) {
         const installCheck = this.evaluateInstallCapability();
         this.patchState({
           phase: 'ready',
+          activeMirror: result.activeMirrorId ?? this.state.activeMirror,
+          fallbackNotice: result.fallbackNotice ?? this.state.fallbackNotice,
           progress: {
             receivedBytes: result.receivedBytes,
             totalBytes: result.totalBytes ?? result.receivedBytes,
             percent: 100,
             bytesPerSecond: 0,
             resumedFromBytes: initialProgress.resumedFromBytes,
+            activeMirrorId: result.activeMirrorId ?? this.state.activeMirror,
           },
           downloadedFilePath: result.filePath,
           error: null,
@@ -550,12 +841,6 @@ export class UpdateService {
       return this.getState();
     } catch (err: unknown) {
       this.activeTask = null;
-      this.preDownloadAbortController = null;
-
-      if (this.disposed || this.preDownloadIntent !== 'none') {
-        return this.settlePreDownloadInterruption(versionDir, release.version, asset.name, asset.size);
-      }
-
       const errMsg = this.formatNetworkError(err);
       const cached = inspectCachedDownload({
         targetDir: versionDir,
@@ -584,6 +869,7 @@ export class UpdateService {
         phase: 'error',
         progress,
         downloadedFilePath: null,
+        fallbackNotice: null,
         error: errMsg,
       });
       return this.getState();
@@ -591,10 +877,6 @@ export class UpdateService {
   }
 
   async pauseDownload(): Promise<UpdateState> {
-    if (this.preDownloadAbortController) {
-      this.preDownloadIntent = 'pause';
-      this.preDownloadAbortController.abort();
-    }
     if (this.activeTask) {
       await this.activeTask.pause();
     }
@@ -602,10 +884,6 @@ export class UpdateService {
   }
 
   async cancelDownload(): Promise<UpdateState> {
-    if (this.preDownloadAbortController) {
-      this.preDownloadIntent = 'cancel';
-      this.preDownloadAbortController.abort();
-    }
     if (this.activeTask) {
       await this.activeTask.cancel();
       this.activeTask = null;
@@ -618,6 +896,7 @@ export class UpdateService {
         phase: 'available',
         progress: null,
         downloadedFilePath: null,
+        fallbackNotice: null,
         error: null,
         macInstallGuidance: null,
       });
@@ -627,7 +906,7 @@ export class UpdateService {
 
   /**
    * 应用已校验安装包：
-   * - Windows：预解压并校验关键文件 -> 校验安装目录可写与非开发态 -> 先成功拉起脱离脚本（其首步等待主进程退出）-> 再关库并退出
+   * - Windows：安装前复验 -> 预解压校验 -> 校验安装目录可写 -> 拉起脱离替换脚本 -> 关库并退出
    * - macOS（M1）：打开已校验 .dmg 并展示拖入 /Applications 指引
    */
   async applyInstall(): Promise<UpdateState> {
@@ -651,7 +930,7 @@ export class UpdateService {
       return this.getState();
     }
 
-    // 安装前强制执行二次完整性复验（防跨重启 TOCTOU / 磁盘损坏 / 外部篡改 / 远端同版本资产重传）
+    // 安装前二次完整性复验（防跨重启 TOCTOU / 磁盘损坏 / 外部篡改）
     this.patchState({
       phase: 'verifying',
       error: null,
@@ -660,21 +939,13 @@ export class UpdateService {
 
     const preInstallVerify = await this.verifyCachedPackageBeforeInstall(release, filePath);
     if (!preInstallVerify.ok) {
-      if (preInstallVerify.purgeCache) {
-        this.cleanupCachedAssetFiles(release.version, asset.name);
-        this.verifiedSha256SumsAssetKey = null;
-        this.patchState({
-          phase: 'error',
-          downloadedFilePath: null,
-          progress: null,
-          error: preInstallVerify.error,
-        });
-      } else {
-        this.patchState({
-          phase: 'error',
-          error: preInstallVerify.error,
-        });
-      }
+      this.cleanupCachedAssetFiles(release.version, asset.name);
+      this.patchState({
+        phase: 'error',
+        downloadedFilePath: null,
+        progress: null,
+        error: preInstallVerify.error,
+      });
       return this.getState();
     }
 
@@ -726,7 +997,7 @@ export class UpdateService {
       return this.getState();
     }
 
-    const versionDir = this.getVersionCacheDir(this.state.release.version);
+    const versionDir = this.getVersionCacheDir(release.version);
     const stagingDir = path.join(versionDir, 'staging');
     const backupDir = path.join(
       this.updatesRootDir,
@@ -739,32 +1010,85 @@ export class UpdateService {
     });
 
     let swapCmd: DetachedSpawnCommand;
+    const isIncremental = asset.deliveryMode === 'win-app-incremental';
     try {
-      const extractFn = this.opts.extractZip ?? extractWindowsZipToStaging;
-      await extractFn(filePath, stagingDir);
+      if (isIncremental) {
+        const localRuntimeMeta = readLocalRuntimeMeta(this.resourcesDir);
+        if (!localRuntimeMeta) {
+          return this.fallbackFromBrokenIncremental(
+            release,
+            stagingDir,
+            '本地缺少运行时指纹元文件，已自动切换为全量安装包，请重新下载。'
+          );
+        }
 
-      const validation = validateWindowsStagingDir(stagingDir, eligibility.exeName);
-      if (!validation.valid || !validation.payloadDir) {
-        this.patchState({
-          phase: 'error',
-          error: validation.reason ?? '解压后的更新包校验失败。',
+        const extractIncFn =
+          this.opts.extractIncrementalZip ?? extractAndValidateWindowsIncrementalZip;
+        try {
+          await extractIncFn(filePath, stagingDir);
+        } catch (extractErr: unknown) {
+          return this.fallbackFromBrokenIncremental(
+            release,
+            stagingDir,
+            `增量更新包解压或预检失败（${extractErr instanceof Error ? extractErr.message : String(extractErr)}），已自动切换为全量安装包，请重新下载。`
+          );
+        }
+
+        const incValidation = await validateWindowsIncrementalStagingDir({
+          stagingDir,
+          expectedVersion: release.version,
+          expectedElectronVersion: this.electronVersion,
+          expectedRuntimeRevision: localRuntimeMeta.runtimeRevision,
+          expectedRuntimeFingerprint: localRuntimeMeta.runtimeFingerprint,
         });
-        return this.getState();
+        if (!incValidation.valid) {
+          return this.fallbackFromBrokenIncremental(
+            release,
+            stagingDir,
+            `${incValidation.reason ?? '增量更新包预校验失败'} 已自动切换为全量安装包，请重新下载。`
+          );
+        }
+
+        const scriptPath = path.join(this.updatesRootDir, `apply-update-${this.opts.pid}.ps1`);
+        const swapScript = buildWindowsIncrementalSwapScript({
+          pid: this.opts.pid,
+          installDir: eligibility.installDir,
+          stagingPayloadDir: stagingDir,
+          exeName: eligibility.exeName,
+          backupDir,
+          cleanupDir: versionDir,
+          errorReportPath: this.lastErrorPath,
+          healthMarkerPath: this.healthMarkerPath,
+          targetVersion: release.version,
+        });
+        swapCmd = writeAndBuildWindowsDetachedPsLauncherCommand(swapScript, scriptPath);
+      } else {
+        const extractFn = this.opts.extractZip ?? extractWindowsZipToStaging;
+        await extractFn(filePath, stagingDir);
+
+        const validation = validateWindowsStagingDir(stagingDir, eligibility.exeName);
+        if (!validation.valid || !validation.payloadDir) {
+          this.patchState({
+            phase: 'error',
+            error: validation.reason ?? '解压后的更新包校验失败。',
+          });
+          return this.getState();
+        }
+
+        const scriptPath = path.join(this.updatesRootDir, `apply-update-${this.opts.pid}.ps1`);
+        const swapScript = buildWindowsSwapScript({
+          pid: this.opts.pid,
+          installDir: eligibility.installDir,
+          stagingPayloadDir: validation.payloadDir,
+          exeName: eligibility.exeName,
+          backupDir,
+          cleanupDir: versionDir,
+          errorReportPath: this.lastErrorPath,
+          targetVersion: release.version,
+        });
+        swapCmd = writeAndBuildWindowsDetachedPsLauncherCommand(swapScript, scriptPath);
       }
 
-      swapCmd = buildWindowsSwapCommand({
-        pid: this.opts.pid,
-        installDir: eligibility.installDir,
-        stagingPayloadDir: validation.payloadDir,
-        exeName: eligibility.exeName,
-        backupDir,
-        cleanupDir: versionDir,
-        errorReportPath: this.lastErrorPath,
-        targetVersion: this.state.release.version,
-      });
-
-      // 关键：先确认脱离替换子进程已成功 spawn（脚本首步会等待当前 PID 退出，不会提前动文件），
-      // 若 spawn 失败（例如找不到 PowerShell），主进程数据库与托盘仍完好无损，可安全退回 ready 态。
       const spawnFn = this.opts.spawnDetached ?? defaultSpawnDetached;
       await spawnFn(swapCmd);
     } catch (err: unknown) {
@@ -775,7 +1099,6 @@ export class UpdateService {
       return this.getState();
     }
 
-    // 进入不可逆退出阶段：关闭数据库/托盘/调度器并请求退出，释放全部文件锁供外部脚本替换
     this.patchState({
       phase: 'installing',
       error: null,
@@ -816,67 +1139,152 @@ export class UpdateService {
       clearTimeout(this.startupTimer);
       this.startupTimer = null;
     }
-    if (this.preDownloadAbortController) {
-      this.preDownloadIntent = 'pause';
-      this.preDownloadAbortController.abort();
-      this.preDownloadAbortController = null;
-    }
     if (this.activeTask) {
       void this.activeTask.pause().catch(() => {});
       this.activeTask = null;
     }
   }
 
-  private settlePreDownloadInterruption(
-    versionDir: string,
-    version: string,
-    assetName: string,
-    expectedSize: number
-  ): UpdateState {
-    const intent = this.preDownloadIntent;
-    this.preDownloadIntent = 'none';
+  private async fetchSingleManifest(
+    url: string,
+    timeoutMs: number
+  ): Promise<UpdateManifestPayload> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const cached = this.manifestEtagCache.get(url);
 
-    if (intent === 'cancel') {
-      this.cleanupPartialFiles(version, assetName);
-      this.patchState({
-        phase: 'available',
-        progress: null,
-        downloadedFilePath: null,
-        error: null,
+    try {
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+        'User-Agent': `ashare-volpulse/${this.opts.currentVersion}`,
+      };
+      if (cached?.etag) {
+        headers['If-None-Match'] = cached.etag;
+      }
+
+      const response = await this.fetchImpl(url, {
+        method: 'GET',
+        headers,
+        signal: controller.signal,
       });
-      return this.getState();
-    }
 
-    const cached = inspectCachedDownload({
-      targetDir: versionDir,
-      version,
-      assetName,
-      expectedSize,
+      if (response.status === 304 && cached) {
+        return cached.manifest;
+      }
+      if (response.status === 429) {
+        throw new Error('更新源请求频率受限（HTTP 429），请稍后再试。');
+      }
+      if (!response.ok) {
+        throw new Error(`拉取更新清单失败（HTTP ${response.status}）`);
+      }
+
+      const text = await response.text();
+      const manifest = parseUpdateManifest(text);
+      const respEtag = response.headers.get('etag')?.trim();
+      if (respEtag) {
+        this.manifestEtagCache.set(url, { etag: respEtag, manifest });
+      }
+      return manifest;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private buildReleaseInfoFromManifest(
+    manifest: UpdateManifestPayload,
+    manifestSource: UpdateMirrorId | null,
+    forceFullPackage: boolean,
+    mirrorPreferenceOverride?: UpdateMirrorPreference
+  ): { release: ReleaseUpdateInfo; versionDir: string } {
+    const versionDir = this.getVersionCacheDir(manifest.version);
+    const effectivePreference = mirrorPreferenceOverride ?? this.state.mirrorPreference;
+    const fullEntry = manifest.assets['win-x64'];
+    const fullCache = fullEntry
+      ? inspectCachedDownload({
+          targetDir: versionDir,
+          version: manifest.version,
+          assetName: fullEntry.name,
+          expectedSize: fullEntry.size,
+        })
+      : { status: 'none' as const };
+    const hasCachedFullPackage = fullCache.status === 'ready' || fullCache.status === 'paused';
+
+    const localRuntimeMeta = readLocalRuntimeMeta(this.resourcesDir);
+    const selection = resolveUpdateDeliverySelection({
+      platform: this.opts.platform,
+      arch: this.opts.arch,
+      isPackaged: this.opts.isPackaged,
+      currentElectronVersion: this.electronVersion,
+      localRuntimeMeta,
+      manifest,
+      mirrorBaseUrl: this.mirrorBaseUrl,
+      mirrorPreference: effectivePreference,
+      forceFullVersion: this.forceFullVersion,
+      forceFullPackage,
+      hasCachedFullPackage,
+      githubDownloadBaseUrl: this.opts.githubDownloadBaseUrl,
+      allowInsecureHttpForTest: this.opts.allowInsecureHttpForTest,
     });
-    if (cached.status === 'paused') {
-      const percent =
-        cached.totalBytes && cached.totalBytes > 0
-          ? Math.min(100, Math.round((cached.receivedBytes / cached.totalBytes) * 1000) / 10)
-          : null;
-      this.patchState({
-        phase: 'paused',
-        progress: {
-          receivedBytes: cached.receivedBytes,
-          totalBytes: cached.totalBytes,
-          percent,
-          bytesPerSecond: 0,
-          resumedFromBytes: cached.receivedBytes,
-        },
-        error: null,
-      });
-    } else {
-      this.patchState({
-        phase: 'available',
-        progress: null,
-        error: null,
-      });
+
+    const release: ReleaseUpdateInfo = {
+      version: manifest.version,
+      tagName: manifest.tagName,
+      name: manifest.name,
+      body: manifest.notes,
+      publishedAt: manifest.publishedAt,
+      htmlUrl: manifest.releasePageUrl,
+      asset: selection.asset,
+      fallbackFullAsset: selection.fallbackFullAsset,
+      incrementalFallbackReason: selection.incrementalFallbackReason,
+      manifestSource,
+    };
+
+    return { release, versionDir };
+  }
+
+  /** 增量预检或解压失败后彻底清理坏包并同步切为全量资产，杜绝反复点击陷入死循环 */
+  private fallbackFromBrokenIncremental(
+    release: ReleaseUpdateInfo,
+    stagingDir: string,
+    errorMessage: string
+  ): UpdateState {
+    if (release.asset) {
+      this.cleanupCachedAssetFiles(release.version, release.asset.name);
     }
+    try {
+      if (rawFs.existsSync(stagingDir)) {
+        rawFs.rmSync(stagingDir, { recursive: true, force: true });
+      }
+    } catch {
+      // ignore
+    }
+
+    this.setForceFullVersion(release.version);
+
+    const switchedRelease: ReleaseUpdateInfo = release.fallbackFullAsset
+      ? {
+          ...release,
+          asset: release.fallbackFullAsset,
+          fallbackFullAsset: null,
+          incrementalFallbackReason: '增量更新预检失败，已自动切换为全量安装包。',
+        }
+      : release;
+
+    this.patchState({
+      phase: 'error',
+      release: switchedRelease,
+      progress: null,
+      downloadedFilePath: null,
+      fallbackNotice: null,
+      incrementalFallbackReason: switchedRelease.incrementalFallbackReason ?? null,
+      error: errorMessage,
+    });
     return this.getState();
+  }
+
+  private setForceFullVersion(version: string | null): void {
+    this.forceFullVersion = version;
+    this.opts.database.setSetting(SETTING_UPDATE_FORCE_FULL_VERSION, version);
   }
 
   private cleanupPartialFiles(version: string, assetName: string): void {
@@ -905,13 +1313,12 @@ export class UpdateService {
   private async verifyCachedPackageBeforeInstall(
     release: ReleaseUpdateInfo,
     filePath: string
-  ): Promise<{ ok: true } | { ok: false; error: string; purgeCache: boolean }> {
+  ): Promise<{ ok: true } | { ok: false; error: string }> {
     const asset = release.asset;
     if (!asset) {
       return {
         ok: false,
         error: '缺少目标平台安装包元数据，请重新检查更新。',
-        purgeCache: true,
       };
     }
 
@@ -922,7 +1329,6 @@ export class UpdateService {
       return {
         ok: false,
         error: '本地已下载安装包不存在，请重新下载。',
-        purgeCache: true,
       };
     }
 
@@ -930,7 +1336,6 @@ export class UpdateService {
       return {
         ok: false,
         error: '本地安装包文件异常，已清理损坏缓存，请重新下载。',
-        purgeCache: true,
       };
     }
 
@@ -938,35 +1343,15 @@ export class UpdateService {
       return {
         ok: false,
         error: `安装包大小不符（本地 ${stat.size} 字节，预期 ${asset.size} 字节），已清理损坏缓存，请重新下载。`,
-        purgeCache: true,
       };
     }
 
-    const assetKey = `${release.version}:${asset.name}`;
-    let expectedSha256 = asset.sha256?.trim().toLowerCase() ?? null;
-    if (
-      this.verifiedSha256SumsAssetKey !== assetKey ||
-      !expectedSha256 ||
-      !/^[0-9a-f]{64}$/.test(expectedSha256)
-    ) {
-      try {
-        expectedSha256 = (await this.resolveExpectedSha256(asset)).trim().toLowerCase();
-        this.verifiedSha256SumsAssetKey = assetKey;
-        if (this.state.release?.asset && this.state.release.version === release.version) {
-          this.patchState({
-            release: {
-              ...this.state.release,
-              asset: { ...this.state.release.asset, sha256: expectedSha256 },
-            },
-          });
-        }
-      } catch (err: unknown) {
-        return {
-          ok: false,
-          error: `安装前核对 SHA256SUMS.txt 失败：${this.formatNetworkError(err)}`,
-          purgeCache: false,
-        };
-      }
+    const expectedSha256 = asset.sha256?.trim().toLowerCase() ?? '';
+    if (!/^[0-9a-f]{64}$/.test(expectedSha256)) {
+      return {
+        ok: false,
+        error: '缺少有效的安装包 SHA-256 校验值，请重新检查更新。',
+      };
     }
 
     let actualSha256: string;
@@ -976,7 +1361,6 @@ export class UpdateService {
       return {
         ok: false,
         error: `读取本地安装包失败：${err instanceof Error ? err.message : String(err)}`,
-        purgeCache: true,
       };
     }
 
@@ -984,7 +1368,6 @@ export class UpdateService {
       return {
         ok: false,
         error: '安装包安装前 SHA-256 校验失败（文件已损坏或被修改），已清理损坏缓存，请重新下载。',
-        purgeCache: true,
       };
     }
 
@@ -1015,13 +1398,12 @@ export class UpdateService {
     };
   }
 
-  private readLastApplyFailureMessage(): string | null {
+  private readLastApplyErrorRecord(): LastApplyErrorRecord | null {
     try {
       if (!fs.existsSync(this.lastErrorPath)) return null;
       const parsed = JSON.parse(fs.readFileSync(this.lastErrorPath, 'utf8')) as LastApplyErrorRecord;
-      if (parsed && typeof parsed.message === 'string' && parsed.message.trim()) {
-        const verPrefix = parsed.version ? `升级至 v${parsed.version} 失败：` : '上次更新失败：';
-        return `${verPrefix}${parsed.message.trim()}`;
+      if (parsed && typeof parsed === 'object') {
+        return parsed;
       }
     } catch {
       // 忽略损坏的错误文件
@@ -1029,68 +1411,35 @@ export class UpdateService {
     return null;
   }
 
+  private formatLastApplyErrorMessage(record: LastApplyErrorRecord | null): string | null {
+    if (!record || typeof record.message !== 'string' || !record.message.trim()) return null;
+    const verPrefix = record.version ? `升级至 v${record.version} 失败：` : '上次更新失败：';
+    const suffix =
+      record.mode === 'incremental' ? '（已自动切换为全量安装包重试）' : '';
+    return `${verPrefix}${record.message.trim()}${suffix}`;
+  }
+
   private cleanupStaleVersionDirs(keepVersion: string | null): void {
     try {
-      if (!fs.existsSync(this.updatesRootDir)) return;
+      if (!rawFs.existsSync(this.updatesRootDir)) return;
       const keepName = keepVersion ? sanitizeVersionDirName(keepVersion) : null;
       const currentPidSuffix = `-${this.opts.pid}`;
-      for (const entry of fs.readdirSync(this.updatesRootDir, { withFileTypes: true })) {
+      for (const entry of rawFs.readdirSync(this.updatesRootDir, { withFileTypes: true })) {
+        if (entry.isFile() && entry.name.startsWith('apply-update-') && entry.name.endsWith('.ps1')) {
+          if (entry.name !== `apply-update-${this.opts.pid}.ps1`) {
+            rawFs.rmSync(path.join(this.updatesRootDir, entry.name), { force: true });
+          }
+          continue;
+        }
         if (!entry.isDirectory()) continue;
         if (keepName && entry.name === keepName) continue;
-        // 保留当前进程自己的备份目录（若有），但清理历史进程遗留的旧版本与残留备份目录
         if (entry.name.startsWith('backup-') && entry.name.endsWith(currentPidSuffix)) {
           continue;
         }
-        fs.rmSync(path.join(this.updatesRootDir, entry.name), { recursive: true, force: true });
+        rawFs.rmSync(path.join(this.updatesRootDir, entry.name), { recursive: true, force: true });
       }
     } catch {
       // 缓存清理失败不阻断更新检查
-    }
-  }
-
-  private async resolveExpectedSha256(
-    asset: { name: string; sha256SumsUrl: string | null },
-    externalSignal?: AbortSignal
-  ): Promise<string> {
-    if (!asset.sha256SumsUrl) {
-      throw new Error('该 Release 缺少 SHA256SUMS.txt 校验清单，出于安全原因拒绝安装。');
-    }
-    if (!this.opts.allowInsecureHttpForTest && !isSafeExternalHttpsUrl(asset.sha256SumsUrl)) {
-      throw new Error('SHA256SUMS.txt 链接协议不安全，已中止下载。');
-    }
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), API_REQUEST_TIMEOUT_MS);
-    const onExternalAbort = () => controller.abort();
-    if (externalSignal) {
-      if (externalSignal.aborted) {
-        controller.abort();
-      } else {
-        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-      }
-    }
-
-    try {
-      const response = await this.fetchImpl(asset.sha256SumsUrl, {
-        method: 'GET',
-        headers: {
-          'User-Agent': `ashare-volpulse/${this.opts.currentVersion}`,
-        },
-        signal: controller.signal,
-      });
-      if (!response.ok) {
-        throw new Error(`拉取 SHA256SUMS.txt 失败（HTTP ${response.status}）`);
-      }
-      const text = await response.text();
-      const map = parseSha256Sums(text);
-      const expected = map.get(asset.name);
-      if (!expected) {
-        throw new Error(`SHA256SUMS.txt 中未找到 ${asset.name} 的校验值，已中止下载。`);
-      }
-      return expected;
-    } finally {
-      clearTimeout(timer);
-      externalSignal?.removeEventListener('abort', onExternalAbort);
     }
   }
 

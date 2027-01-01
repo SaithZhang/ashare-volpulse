@@ -78,6 +78,7 @@ function makeMonitorConfig(overrides?: Partial<MonitorConfig>): MonitorConfig {
     cooldownMinutes: 5,
     enabledCoreIndices: ['000001.SH', '399001.SZ', '399006.SZ', '000680.SH'],
     enabledOptionalIndices: [],
+    retentionTradingDays: 30,
     marketThresholds: {
       turnoverMilestonesYi: [10000, 12000],
       predictedAboveYi: 15000,
@@ -98,6 +99,11 @@ function makeUpdateState(hasUpdate: boolean): UpdateState {
     isDev: false,
     strategy: 'win-auto-replace',
     autoCheckOnStartup: true,
+    mirrorPreference: 'auto',
+    cloudflareMirrorConfigured: true,
+    activeMirror: null,
+    incrementalFallbackReason: null,
+    fallbackNotice: null,
     phase: hasUpdate ? 'available' : 'up-to-date',
     hasUpdate,
     release: hasUpdate
@@ -215,7 +221,8 @@ describe('SettingsPanel subpages navigation, draft safety, and indicators', () =
     expect(systemHtml).toContain('同花顺 Fuyao API Key');
     expect(systemHtml).toContain('type="password"');
     expect(systemHtml).toContain('本地 SQLite 留存统计');
-    expect(systemHtml).toContain('应用更新（GitHub Release）');
+    expect(systemHtml).toContain('应用更新');
+    expect(systemHtml).toContain('更新下载源');
     expect(systemHtml).toContain('卸载与全量清理');
     expect(systemHtml).not.toContain('指数展示配置');
     expect(systemHtml).not.toContain('两市累计成交额里程碑');

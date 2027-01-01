@@ -89,6 +89,7 @@ describe('MonitorSettingsStore', () => {
       cooldownMinutes: 8,
       enabledCoreIndices: ['000001.SH', '399001.SZ', '399006.SZ', '000680.SH'],
       enabledOptionalIndices: [],
+      retentionTradingDays: 30,
       marketThresholds: {
         turnoverMilestonesYi: [],
         predictedAboveYi: null,
@@ -267,5 +268,54 @@ describe('MonitorSettingsStore', () => {
     const afterOtherPatch = store.update({ pollingIntervalSec: 6 });
     expect(afterOtherPatch.marketThresholds).toEqual(updated.marketThresholds);
     expect(afterOtherPatch.indexThresholds).toEqual(updated.indexThresholds);
+  });
+
+  it('调整留存不改变主 D 参数、切换时间和提醒设置', () => {
+    const db = createMemoryDb();
+    const store = new MonitorSettingsStore(db);
+    const before = store.update({ fusionStrategy: { ...DEFAULT_FUSION_STRATEGY_CONFIG,
+      enabled: true, etfStrategy: 'D', popupWindowEnabled: true, etfW: 7 } });
+    for (const retentionTradingDays of [null, 60, 5]) {
+      store.update({ retentionTradingDays });
+      expect(new MonitorSettingsStore(db).load()).toEqual({ ...before, retentionTradingDays });
+    }
+  });
+
+  it('defaults retentionTradingDays to 30, clamps custom range 5..3650, and supports null (unlimited)', () => {
+    const db = createMemoryDb();
+    db.setSetting('monitor.config', {
+      pollingIntervalSec: 3,
+      baselineMode: 'prev_day',
+    });
+
+    const store = new MonitorSettingsStore(db);
+    // 旧库无字段时默认 30
+    expect(store.load().retentionTradingDays).toBe(30);
+
+    // 合法自定义天数持久化
+    expect(store.update({ retentionTradingDays: 120 }).retentionTradingDays).toBe(120);
+    expect(new MonitorSettingsStore(db).load().retentionTradingDays).toBe(120);
+
+    // 越界值钳制至 [5, 3650]
+    expect(store.update({ retentionTradingDays: 1 }).retentionTradingDays).toBe(5);
+    expect(store.update({ retentionTradingDays: 99999 }).retentionTradingDays).toBe(3650);
+
+    // 支持 null（无限保留）
+    expect(store.update({ retentionTradingDays: null }).retentionTradingDays).toBeNull();
+    expect(new MonitorSettingsStore(db).load().retentionTradingDays).toBeNull();
+
+    // 修改其他字段不应覆盖无限保留配置
+    expect(store.update({ pollingIntervalSec: 6 }).retentionTradingDays).toBeNull();
+
+    // 从无限切换回有限天数
+    expect(store.update({ retentionTradingDays: 60 }).retentionTradingDays).toBe(60);
+
+    // 非法非有限数值安全回退到已有基线值
+    expect(
+      sanitizeMonitorConfig(
+        { retentionTradingDays: Number.NaN },
+        { ...DEFAULT_MONITOR_CONFIG, retentionTradingDays: 60 }
+      ).retentionTradingDays
+    ).toBe(60);
   });
 });
