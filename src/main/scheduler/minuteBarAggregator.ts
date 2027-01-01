@@ -1,13 +1,28 @@
-import { getShanghaiParts, minuteIndexToLabel, type CybScopeGroup, type MarketPhase } from '../../core';
+import { getShanghaiParts, timestampToMinuteIndex, minuteIndexToLabel, type CybScopeGroup, type MarketPhase } from '../../core';
 import { getCybScopeGroup } from '../../shared/seriesGuards';
 import type { AuctionSnapshotRow, IntradayBarRow, QuoteSnapshot } from '../../shared/types';
 import {
   SEC_09_25,
   SEC_09_26,
+  SEC_11_30,
   resolveSnapshotMinute,
   type PendingMinuteBar,
   type SchedulerMarketStore,
 } from './schedulerHelpers';
+
+// 迟到报价只可修订同一根已有实时观察的分钟。保留两次原始观察供账本核验。
+interface Observation {
+  quoteAt: number;
+  receivedAt: number;
+  price: number;
+  volume: number;
+  turnover: number;
+  source: QuoteSnapshot['source'];
+}
+export interface MinuteEvidence {
+  first: Observation;
+  late?: Observation;
+}
 
 export interface MinuteBarPersistenceSink {
   upsertIntradayBars(bars: readonly IntradayBarRow[]): void;
@@ -36,7 +51,7 @@ export class MinuteBarAggregator {
   private readonly onDirtyTradeDate?: (tradeDate: string) => void;
   // 仅原始聚合对象有来源凭证。SQLite 重载、回补替换的同分钟对象不能触发静默开仓。
   readonly receivedBars = new WeakSet<object>();
-  private readonly receivedPending = new WeakSet<object>();
+  readonly evidence = new WeakMap<object, MinuteEvidence>();
   private readonly pendingBars = new Map<string, PendingMinuteBar>();
   private customCybScopeGroup: CybScopeGroup;
 
@@ -65,11 +80,20 @@ export class MinuteBarAggregator {
     displayTradeDate: string | null;
     nowMs: number;
     phase: MarketPhase;
+    receivedAt?: number;
   }): void {
-    const { snapshots, displayTradeDate, nowMs, phase } = params;
+    const { snapshots, displayTradeDate, nowMs, phase, receivedAt = nowMs } = params;
     const { secondsOfDay: nowSecOfDay } = getShanghaiParts(nowMs);
 
+    const received = getShanghaiParts(receivedAt);
+    const current = timestampToMinuteIndex(receivedAt);
     for (const [symbol, snap] of snapshots) {
+      const latest = this.store.latestSnapshots.get(symbol);
+      if (snap.symbol !== symbol || !Number.isFinite(snap.timestampMs) || snap.timestampMs > receivedAt ||
+          getShanghaiParts(snap.timestampMs).dateStr !== snap.tradeDate ||
+          (latest && latest.timestampMs > snap.timestampMs)) continue;
+      if (latest && current !== null && latest.timestampMs === snap.timestampMs &&
+          (latest.price !== snap.price || latest.turnover !== snap.turnover || latest.volumeShares !== snap.volumeShares)) continue;
       this.store.latestSnapshots.set(symbol, snap);
 
       if (!displayTradeDate || snap.tradeDate !== displayTradeDate) {
@@ -121,6 +145,35 @@ export class MinuteBarAggregator {
 
       const { minuteIndex, elapsedSeconds } = resolvedMinute;
       const prevPending = this.pendingBars.get(symbol);
+      const prior = prevPending && this.evidence.get(prevPending);
+      const observation = { quoteAt: snap.timestampMs, receivedAt, price: snap.price,
+        volume: snap.volumeShares, turnover: snap.turnover, source: snap.source };
+      const onTime = current === minuteIndex && received.dateStr === displayTradeDate &&
+        (elapsedSeconds !== 60 || timestampToMinuteIndex(snap.timestampMs) === current);
+      let proof: MinuteEvidence | undefined;
+      if (onTime) {
+        if (prior && prevPending?.minuteIndex === minuteIndex && snap.timestampMs <= prior.first.quoteAt) continue;
+        proof = { first: observation };
+      } else {
+        // 腾讯有逐标的时间。仅允许下一分钟开头、报价年龄 ≤5 秒的同源尾部更新。
+        // 午收终态只留给 13:00 的新帧，15:00 后补抓永远不产生实时凭据。
+        const lunch = elapsedSeconds === 60 && minuteIndex === 119 && received.secondsOfDay <= SEC_11_30 + 5;
+        const adjacent = elapsedSeconds !== 60 && current === minuteIndex + 1;
+        const first = prior?.first;
+        if ((adjacent || lunch) && first && !prior.late && prevPending?.minuteIndex === minuteIndex &&
+            received.dateStr === displayTradeDate && receivedAt - snap.timestampMs <= 5000 &&
+            snap.source === 'tencent' && first.source === snap.source &&
+            snap.timestampMs > first.quoteAt && receivedAt > first.receivedAt &&
+            [first.price, first.volume, first.turnover, snap.price, snap.volumeShares, snap.turnover]
+              .every(x => Number.isFinite(x) && x > 0) &&
+            ((snap.volumeShares > first.volume && snap.turnover > first.turnover) ||
+              (lunch && snap.price === first.price && snap.volumeShares === first.volume && snap.turnover === first.turnover))) {
+          proof = { first, late: observation };
+        }
+        // 旧报价不能单独建柱或冲掉原观察。收盘补抓仍按原流程落行情。
+        if (!proof && elapsedSeconds !== 60) continue;
+      }
+      if (prevPending && prevPending.minuteIndex > minuteIndex) continue;
       if (prevPending && prevPending.minuteIndex < minuteIndex) {
         this.persistClosedPendingBar(symbol, prevPending, displayTradeDate);
       }
@@ -132,10 +185,7 @@ export class MinuteBarAggregator {
         cumTurnover: snap.turnover,
         source: snap.source,
       };
-      if (getShanghaiParts(snap.timestampMs).dateStr === displayTradeDate &&
-          resolveSnapshotMinute(nowMs)?.minuteIndex === minuteIndex) {
-        this.receivedPending.add(nextPending);
-      }
+      if (proof) this.evidence.set(nextPending, proof);
       this.pendingBars.set(symbol, nextPending);
 
       // 11:30 或 15:00 闭合点立即落盘
@@ -181,7 +231,11 @@ export class MinuteBarAggregator {
     };
 
     this.persistence.upsertIntradayBars([bar]);
-    if (this.receivedPending.has(pending)) this.receivedBars.add(bar);
+    const proof = this.evidence.get(pending);
+    if (proof) {
+      this.receivedBars.add(bar);
+      this.evidence.set(bar, proof);
+    }
     this.onDirtyTradeDate?.(displayTradeDate);
 
     const idx = existing.findIndex((b) => b.minuteIndex === bar.minuteIndex);

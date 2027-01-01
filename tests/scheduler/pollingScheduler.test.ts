@@ -2607,6 +2607,139 @@ function journalFixture(db: AppDatabase, alerts = false, day = '2026-11-24') {
   } };
 }
 
+describe('前向闭合分钟来源', () => {
+  const day = '2026-12-31', symbol = '588000.SH';
+  const edge = shanghaiToTimestampMs(day, 10, 16);
+  function setup() {
+    const db = new AppDatabase(':memory:');
+    const audit = new DatabaseSync(':memory:');
+    const journal = new LiveJournalStore(audit);
+    vi.spyOn(db, 'journal', 'get').mockReturnValue(journal);
+    for (const strategyId of ['V3', 'V3-BULL', 'V3-Bear']) {
+      expect(journal.setEnabled({ strategyId, version: 'd7508da-1', revision: 0,
+        enabled: true, tradeDate: day }, edge - 120000).ok).toBe(true);
+    }
+    let override: Partial<QuoteSnapshot> = {};
+    let now = edge - 55000, stamp = now, market = now, price = 1.292, delay = 0;
+    db.upsertWatchlistItem({ symbol, name: symbol, sortOrder: 0, alertEnabled: true, customThresholdsJson: null });
+    const provider = createFakeProvider('tencent', {
+      fetchIntradayMinutes: async code => {
+        // 合成缩放量窗口，仅验证生产接线，不以日终行情重建 12/31 收益。
+        const today = makeIntradayDay({ symbol: code, tradeDate: day, barCount: 45, baseTurnoverPerMin: 2e9 });
+        if (code === symbol) {
+          let amount = 0;
+          for (const b of today.bars) {
+            b.barTurnover = (b.minuteIndex < 36 ? 100 : b.minuteIndex < 41 ? 50 : 160) * 300000;
+            amount += b.barTurnover;
+            b.price = 1.287;
+            b.cumTurnover = amount;
+            b.cumVolume = amount / b.price;
+          }
+        }
+        return [today, makeIntradayDay({ symbol: code, tradeDate: '2026-12-30', barCount: 240, baseTurnoverPerMin: 1e9 })];
+      },
+      fetchBatchSnapshots: async codes => {
+        now += delay;
+        return new Map(codes.map(code => {
+          const q = makeSnapshot({ symbol: code, tradeDate: day, timestampMs: code === symbol ? stamp : market,
+            price, prevClose: 1.29, turnover: code === symbol ? 1582379261 : 94e9 });
+          if (code === symbol) Object.assign(q, { open: 1.285, ...(stamp < edge - 2000
+            ? { volumeShares: 1184961900, turnover: 1525361522 }
+            : stamp < edge ? { volumeShares: 1229056900, turnover: 1582379261 }
+            : { volumeShares: 1230237800, turnover: 1583907538 }), ...override });
+          return [code, q];
+        }));
+      },
+    });
+    const scheduler = new PollingScheduler({ database: db, primarySnapshotProvider: provider,
+      primaryIntradayProvider: provider, secondarySnapshotProvider: createFakeProvider('sina'),
+      secondaryIntradayProvider: createFakeProvider('eastmoney'), hithinkProvider: createFakeHithink({
+        configured: true, tradingDays: ['2026-12-29', '2026-12-30', day] }),
+      fusionStrategy: { enabled: true, etfStrategy: 'D' }, alertConfig: { enabled: true },
+      nowFn: () => now, sleepFn: async () => {}, backfillDelayMs: 0, onAlertTriggered: vi.fn() });
+    const tick = (ms: number, q = ms, m = ms, p = 1.294, lag = 0, change: Partial<QuoteSnapshot> = {}) => {
+      override = change;
+      now = edge + ms; stamp = edge + q; market = edge + m; price = p; delay = lag;
+      return scheduler.tickOnce();
+    };
+    const decisions = () => audit.prepare(`SELECT r.strategy, i.input, i.observed_at FROM journal_events e
+      JOIN journal_runs r ON r.id=e.run JOIN journal_inputs i ON i.id=e.input_id
+      WHERE e.kind='DECISION' AND r.strategy!='A' ORDER BY r.strategy`).all();
+    return { tick, decisions, db, close() { db.close(); audit.close(); } };
+  }
+  it.each(['及时', '迟到', '超时'])('10:16:07 消费 t45，尾部更新%s', async mode => {
+    const f = setup();
+    try {
+      // 输入 567 / 574 / 578 的观察顺序与时间。测试将观察时间作为最迟接收时间。
+      await f.tick(-55000, -59000, -55000, 1.292, 768);
+      if (mode === '及时') await f.tick(-1000, -2000, -2000);
+      await f.tick(986, -2000, -3000, 1.294, mode === '超时' ? 3014 : 1338);
+      expect(f.decisions()).toHaveLength(0);
+      const state = await f.tick(5704, 1000, 3000, 1.294, 1303);
+      const rows = f.decisions();
+      expect(rows.map(r => r.strategy)).toEqual(['D', 'V3', 'V3-BULL', 'V3-Bear']);
+      expect(JSON.parse(String(rows[0].input))).toMatchObject({ liveBar: true, ready: true,
+        closed: { minuteIndex: 45, price: mode === '超时' ? 1.292 : 1.294 }, quote: { price: 1.294 } });
+      expect(rows[0].observed_at).toBe(edge + 7007);
+      const evidence = JSON.parse(String(rows[0].input)).evidence;
+      if (mode === '迟到') expect(evidence).toMatchObject({
+        first: { quoteAt: edge - 59000, receivedAt: edge - 54232, price: 1.292 },
+        late: { quoteAt: edge - 2000, receivedAt: edge + 2324, price: 1.294 },
+      });
+      else expect(evidence.late).toBeUndefined();
+      if (mode !== '超时') {
+        expect(state.liveStrategyJournal?.signals.find(s => s.strategy === 'D')).toMatchObject({ fusionMeta: { triggerPrice: 1.294 } });
+        expect(f.db.getFusionPositions()[0]).toMatchObject({ entryPrice: 1.294 });
+      }
+    } finally { f.close(); }
+  });
+  it.each(['无原观察', '换源', '量倒退', '额倒退', '同戳变价', '未来', '跨日', '异步超时'])(
+    '%s 不得借用或制造实时闭合凭据', async mode => {
+      const f = setup();
+      try {
+        if (mode !== '无原观察') await f.tick(-55000, -59000, -55000, 1.292);
+        const change: Partial<QuoteSnapshot> = {};
+        if (mode === '换源') change.source = 'sina';
+        if (mode === '量倒退') change.volumeShares = 1;
+        if (mode === '额倒退') change.turnover = 1;
+        if (mode === '跨日') change.timestampMs = edge - 86402000;
+        if (mode === '同戳变价') change.timestampMs = edge - 59000;
+        if (mode === '未来') change.timestampMs = edge + 4000;
+        if (mode === '异步超时') await f.tick(-1000, -2000, -3000, 1.294, 5000);
+        else await f.tick(2000, -2000, -3000, 1.294, 0, change);
+        expect(f.decisions()).toHaveLength(0);
+        await f.tick(7000, 5000, 6000);
+        const rows = f.decisions();
+        if (mode === '无原观察') expect(rows).toHaveLength(0);
+        else {
+          expect(rows).toHaveLength(4);
+          const input = JSON.parse(String(rows[0].input));
+          expect(input.closed.price).toBe(1.292);
+          expect(input.evidence.late).toBeUndefined();
+        }
+      } finally { f.close(); }
+    });
+
+  it('大盘迟到，同一标的报价仅重试未消费分钟，新报价仍可止损', async () => {
+    const f = setup();
+    try {
+      await f.tick(-55000);
+      await f.tick(2000, 1000, -2000);
+      expect(f.decisions()).toHaveLength(0);
+      await f.tick(4000, 1000, 3000, 1.28);
+      expect(f.decisions()).toHaveLength(0);
+      await f.tick(7000, 1000, 6000);
+      expect(f.decisions()).toHaveLength(4);
+      await f.tick(8000, 1000);
+      await f.tick(9000, 0, 9000, 1.25);
+      const state = await f.tick(11000, 10000, 10000, 1.25);
+      expect(f.decisions()).toHaveLength(4);
+      expect(state.liveStrategyJournal?.signals.filter(s => s.strategy === 'D').map(s => s.createdAt).sort())
+        .toEqual([edge + 7000, edge + 11000]);
+    } finally { f.close(); }
+  });
+});
+
 describe('前向静默账本', () => {
   it('无面板、普通告警关闭仍按真实聚合闭合分钟双跑，回补和缺报不能产生买卖点', async () => {
     const db = new AppDatabase(':memory:');
@@ -3191,6 +3324,11 @@ describe('588000 收盘报价与盘中判断分离', () => {
       } else {
         await f.tick(5401000);
         expect(f.warnings()).not.toContain('11:30 收盘快照已到');
+        await f.tick(5404000);
+        expect(f.audit.prepare(`SELECT r.strategy, e.recorded_at FROM journal_events e
+          JOIN journal_runs r ON r.id=e.run JOIN journal_inputs i ON i.id=e.input_id
+          WHERE r.strategy IN ('D','V3') AND e.kind='DECISION' AND json_extract(i.input,'$.closed.minuteIndex')=119
+          ORDER BY r.strategy`).all()).toEqual(['D', 'V3'].map(strategy => ({ strategy, recorded_at: f.edge + 5401000 })));
       }
     } finally { f.close(); }
   });

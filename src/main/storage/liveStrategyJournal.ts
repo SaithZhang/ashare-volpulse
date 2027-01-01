@@ -1,3 +1,4 @@
+import type { MinuteEvidence } from '../scheduler/minuteBarAggregator';
 import { initJournalBars, recordJournalBars } from './journalBars';
 import { cancelV3Order, evaluateV3, resetV3, v3Experiments, type V3Fill, type V3State } from './journalV3';
 import parameters from './journalV3.parameters.json';
@@ -47,6 +48,8 @@ export interface ReceivedFrame {
   previousCloseBar?: { tradeDate: string; price: number };
   quotes: ReadonlyMap<string, QuoteSnapshot>;
   closed: WeakSet<object>;
+  evidence?: WeakMap<object, MinuteEvidence>;
+  marketEvidence?: { symbol: string; proof?: MinuteEvidence }[];
   observedAt: number;
 }
 
@@ -59,6 +62,7 @@ interface Checkpoint {
   open?: JournalPosition;
   keys: string[];
   lastQuote?: number;
+  marketRetry?: string;
   resetAt?: number;
   lastGapMinute?: number;
   joinedMinute?: number;
@@ -318,7 +322,8 @@ export class LiveJournalStore {
         const quote = frame.quotes.get(symbol);
         const quoteAt = quote?.timestampMs ?? null;
         const bar = item.todayBars.at(-1);
-        const liveBar = !!bar && frame.closed.has(bar);
+        const liveBar = !!bar && frame.closed.has(bar) && bar.minuteIndex === closedMinuteAt(batch.timestampMs) &&
+          bar.minuteIndex === closedMinuteAt(at);
         let inputId: number | undefined;
         // 同一观察只插入一次，与窗口版本、各策略事件及恢复点同事务。
         const input = () => {
@@ -334,7 +339,8 @@ export class LiveJournalStore {
                 const q = frame.quotes.get(code);
                 return q && { code, source: q.source, timestampMs: q.timestampMs, changePct: q.changePct };
               }) } : undefined,
-            closed: bar, liveBar, market: batch.marketContext, ready: batch.entryDataReady,
+            closed: bar, liveBar, evidence: bar && frame.evidence?.get(bar), marketEvidence: frame.marketEvidence,
+            market: batch.marketContext, ready: batch.entryDataReady,
             stale: batch.globalStale, tickAt: batch.timestampMs,
           })).lastInsertRowid);
           recordJournalBars(this.db, inputId, liveBar ? item.todayBars : []);
@@ -395,7 +401,15 @@ export class LiveJournalStore {
               ? '本轮快照缺失或未对齐'
             : quoteAt < Math.max(this.subscriptionStart ?? 0, state.resumedAt ?? 0) ? '重启或重新加入前的旧报价'
             : state.lastQuote !== undefined && quoteAt < state.lastQuote ? '行情时间倒退' : null;
-          if (!invalid && quoteAt === state.lastQuote) continue;
+          const marketMissing = isV3 ? !frame.v3Ready : batch.entryDataReady === false;
+          // 相同报价仅允许补齐此前缺的大盘。绑定原报价和闭合版本，已消费或持仓时不重跑。
+          const unconsumed = liveBar && bar && (isV3 ? state.v3?.date !== date || state.v3.minute < bar.minuteIndex
+              : state.row?.lastEvalDate !== date || (state.row.lastEvalMinuteIndex ?? -1) < bar.minuteIndex);
+          const retry = !invalid && unconsumed && !state.open && quote && state.joinedMinute !== minute
+            ? JSON.stringify([date, bar.minuteIndex, bar.price, bar.cumVolume, bar.cumTurnover, bar.barTurnover,
+              quoteAt, quote.source, quote.price, quote.open, quote.prevClose, quote.volumeShares, quote.turnover])
+            : undefined;
+          if (!invalid && quoteAt === state.lastQuote && (marketMissing || !retry || state.marketRetry !== retry)) continue;
           let result: ReturnType<LiveJournalStore['evaluate']> | undefined;
           let calculationFailed = false;
           let v3Reason: string | undefined;
@@ -406,8 +420,8 @@ export class LiveJournalStore {
           const missingBasis = state.open && previousV3Date && previousV3Date !== date &&
             (prior?.tradeDate !== previousV3Date || !(prior.price > 0) || !Number.isFinite(prior.price) ||
               !item.prevClose || item.prevClose <= 0 || !Number.isFinite(item.prevClose));
-          const marketMissing = isV3 ? !frame.v3Ready : batch.entryDataReady === false;
           if (!invalid && quoteAt) {
+            state.marketRetry = marketMissing ? retry : undefined;
             state.lastQuote = quoteAt;
             try {
               const [hour, min] = bar ? minuteIndexToLabel(bar.minuteIndex).split(':').map(Number) : [0, 0];
@@ -481,7 +495,9 @@ export class LiveJournalStore {
           if (missed || calculationFailed || newDay || changedConfig || prev.minuteIndex !== minute || prev.reason !== reason ||
               prev.status !== state.summary.status || event || consumedV3Bar || (decision && !decision.skipped)) {
             const checks = decision && { ...decision, config: undefined };
-            this.append(state, date, at, reason ? 'SKIP' : 'DECISION',
+            // 同根后续快照的退出另记 CLOSED/BLOCKED，不重复计入分钟覆盖。
+            const consumed = consumedV3Bar || (unconsumed && decision && !decision.skipped);
+            this.append(state, date, at, !reason && consumed ? 'DECISION' : 'SKIP',
               { minute, gap, missed: !!missed, joined: !old, reason, checks, v3: state.v3, status: state.summary.status }, input(),
               calculationFailed ? 'ERROR:' + quoteAt : null);
           }

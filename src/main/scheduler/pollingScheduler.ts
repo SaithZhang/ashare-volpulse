@@ -891,7 +891,8 @@ export class PollingScheduler {
 
     // 7. 调用 src/core/ 引擎计算最新全量看板状态并推送回调
     const state = this.stateBuilder.buildDashboardState({
-      journalFrame: { quotes: received, closed: this.minuteAggregator.receivedBars, observedAt: this.nowFn() },
+      journalFrame: { quotes: received, closed: this.minuteAggregator.receivedBars,
+        evidence: this.minuteAggregator.evidence, observedAt: this.nowFn() },
       mode,
       phase,
       nowMs,
@@ -1305,7 +1306,7 @@ export class PollingScheduler {
     const receivedAt = this.nowFn();
     if (!snapshots || this.stopped) return { snapshots: new Map<string, QuoteSnapshot>(), receivedAt };
     this.minuteAggregator.ingestSnapshots({
-      snapshots,
+      snapshots, receivedAt,
       displayTradeDate: this.displayTradeDate,
       nowMs,
       phase,

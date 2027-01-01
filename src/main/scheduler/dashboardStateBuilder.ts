@@ -691,16 +691,25 @@ export class DashboardStateBuilder {
         if (continuous) {
           try {
             const frame = ctx.journalFrame;
-            const marketReceived = MARKET_TOTAL_COMPONENTS.every(sym => {
+            const fresh = (sym: string) => {
+              const q = frame.quotes.get(sym);
+              return isCurrent(q) && q === this.store.latestSnapshots.get(sym) && q.timestampMs <= frame.observedAt &&
+                closedMinuteAt(q.timestampMs) === lastClosedIndex;
+            };
+            const marketBars = MARKET_TOTAL_COMPONENTS.map(sym => {
               const bar = this.store.todayBars.get(sym)?.find(b => b.minuteIndex === lastClosedIndex);
-              return isCurrent(frame.quotes.get(sym)) && !!bar && frame.closed.has(bar);
-            }) && (!fusionConfig.rl2 || ['000852.SH', '000016.SH'].every(sym => isCurrent(frame.quotes.get(sym))));
+              return { symbol: sym, bar };
+            });
+            const marketEvidence = marketBars.map(({ symbol, bar }) => ({ symbol, proof: bar && frame.evidence?.get(bar) }));
+            const marketReceived = marketBars.every(({ symbol, bar }) => fresh(symbol) && !!bar && frame.closed.has(bar)) &&
+              (!fusionConfig.rl2 || ['000852.SH', '000016.SH'].every(fresh));
             const v3Market = computeMarketFusionContext({ ...marketInput, config: DEFAULT_FUSION_STRATEGY_CONFIG }, 'raw');
             const v3Ready = marketReceived && entryDataReady && v3Market.spreadPct !== null &&
-              v3Market.mktCumPctPrev !== null && ['000852.SH', '000016.SH'].every(sym => isCurrent(frame.quotes.get(sym)));
+              v3Market.mktCumPctPrev !== null && ['000852.SH', '000016.SH'].every(fresh);
             const prev = this.store.prevBars.get('588000.SH')?.at(-1);
-            journal.record({ ...batch, symbols: fusionSymbols, entryDataReady: entryDataReady && marketReceived },
-              fusionConfig, { ...frame, v3Market, v3Ready, previousCloseBar: prev?.minuteIndex === 239 &&
+            const symbols = fusionSymbols.map(item => fresh(item.symbol) ? item : { ...item, snapshotValid: false });
+            journal.record({ ...batch, symbols, entryDataReady: entryDataReady && marketReceived },
+              fusionConfig, { ...frame, marketEvidence, v3Market, v3Ready, previousCloseBar: prev?.minuteIndex === 239 &&
                 prev.tradeDate === ctx.prevTradeDate ? { tradeDate: prev.tradeDate, price: prev.price } : undefined });
           } catch {
             liveStrategyJournal = journal.dashboardSnapshot(tradeDate, ctx.journalFrame.observedAt, status, watchlist);
