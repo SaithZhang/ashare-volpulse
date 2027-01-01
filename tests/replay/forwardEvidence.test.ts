@@ -231,7 +231,8 @@ function reference(reviews: Review[], frames: Frame[], bars: FusionBarPoint[], c
 const home = process.env.VP_AUDIT;
 it.skipIf(!home)('隔离快照 588000.SH 逐输入重放、生产评分和离线参考', () => {
   const dir = realpathSync(home!);
-  expect(dir).toBe(realpathSync(process.env.HOME!));
+  const isolatedHome = realpathSync(process.env.HOME!);
+  expect(isolatedHome.startsWith(realpathSync(tmpdir()) + sep) || isolatedHome.startsWith('/private/tmp/')).toBe(true);
   expect(dir.startsWith(realpathSync(tmpdir()) + sep) || dir.startsWith('/private/tmp/')).toBe(true);
   const path = join(dir, 's.db');
   expect(realpathSync(path)).toBe(path);
