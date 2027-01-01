@@ -89,10 +89,26 @@ describe('前向跨日成绩', () => {
   it.each(['storage','restart'])('全局 %s 间隔阻断整笔与最大回撤', run => {
     const { frame, gap, read } = fixture();
     const p = frame(0, 100).open();
-    gap(run, frame(1, 95).at);
+    frame(1, 95, D, day, 95, 1, 'SKIP').event('SKIP', { missed: true });
+    gap(run, frame(1, 95, D, day, 95, 3).at);
     frame(2, 104).close(p);
     expect(read().rows[0]).toMatchObject({ gaps: 1, closedCount: 0, net: null, maxDrawdown: null });
     expect(read({ mode: 'native' }).rows[0]).toMatchObject({ net: 400, maxDrawdown: null, giveback: null });
+  });
+
+  it('只恢复有真实决策的分钟，未恢复、计算异常和暂停仍断开', () => {
+    const { frame, read } = fixture();
+    for (const m of [0, 1, 2, 3]) {
+      const skipped = frame(m, 100, D, day, 100, 1, 'SKIP');
+      skipped.event('SKIP', { missed: true });
+      if (m === 1) continue;
+      if (m === 2) db.prepare("UPDATE journal_events SET rule='ERROR:1' WHERE id=last_insert_rowid()").run();
+      if (m === 3) skipped.event('PAUSED', {});
+      frame(m, 100, D, day, 100, 4);
+    }
+    const result = read();
+    expect(result.commonMinutes).toBe(1);
+    expect(result.rows[0]).toMatchObject({ minutes: 3, gaps: 3 });
   });
 
   it('午休折叠，无 missed 的同分钟 SKIP 不污染决策，未平反T按方向计算', () => {

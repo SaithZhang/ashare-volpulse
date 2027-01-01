@@ -32,7 +32,7 @@ interface Lot {
 function history(v: PerformanceVersion) {
   return { v, v3: v.strategyId.startsWith('V3'), marks: new Map<number, Mark>(),
     quotes: new Map<number, Mark[]>(), lots: new Map<string, Lot>(), breaks: new Set<number>(),
-    sessions: new Set<number>(), holding: false, warnings: new Set<string>(), resets: new Map<number, number>() };
+    skipped: new Set<number>(), sessions: new Set<number>(), holding: false, warnings: new Set<string>(), resets: new Map<number, number>() };
 }
 type History = ReturnType<typeof history>;
 interface Details {
@@ -62,7 +62,7 @@ function load(db: DatabaseSync, runs: Map<string, History>, calendar: string[], 
   until: string, symbol: string, warnings: string[]) {
   const index = new Map(calendar.map((d, i) => [d, i]));
   const ids = [...runs.keys(), 'storage', 'restart'];
-  const rows = db.prepare(`SELECT e.run,e.kind,e.trade_date,e.recorded_at,e.details,i.input
+  const rows = db.prepare(`SELECT e.run,e.kind,e.trade_date,e.recorded_at,e.details,e.rule,i.input
     FROM journal_events e LEFT JOIN journal_inputs i ON i.id=e.input_id AND i.symbol=?
       AND i.trade_date=e.trade_date AND i.observed_at=e.recorded_at
     WHERE e.run IN (${ids.map(() => '?')}) AND e.trade_date BETWEEN ? AND ?
@@ -108,8 +108,10 @@ function load(db: DatabaseSync, runs: Map<string, History>, calendar: string[], 
         h.quotes.set(k, points);
       }
     } else if (row.kind === 'PAUSED' || row.kind === 'RESET' || row.kind === 'DECISION' ||
-        (row.kind === 'SKIP' && d.missed)) {
+        (row.kind === 'SKIP' && String(row.rule).startsWith('ERROR:'))) {
       h.breaks.add(k);
+    } else if (row.kind === 'SKIP' && d.missed && minute >= 0) {
+      h.skipped.add(k);
     }
     if (row.kind === 'RESET') h.resets.set(day, (h.resets.get(day) ?? 0) + 1);
     const p = d.position;
@@ -143,6 +145,10 @@ function load(db: DatabaseSync, runs: Map<string, History>, calendar: string[], 
       if (p.endAt !== at || (row.kind === 'CLOSED' && (!positive(p.endPrice) || !valid)))
         lot.invalid = '平仓时间或快照依据缺失';
     }
+  }
+  // 跳过帧只在该分钟始终没有有效决策时形成缺口。硬断点永远不由后续报价消除。
+  for (const h of runs.values()) {
+    for (const k of h.skipped) if (!h.marks.has(k)) h.breaks.add(k);
   }
 }
 

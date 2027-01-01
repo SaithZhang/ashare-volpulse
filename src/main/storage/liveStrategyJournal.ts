@@ -64,7 +64,7 @@ interface Checkpoint {
   lastQuote?: number;
   marketRetry?: string;
   resetAt?: number;
-  lastGapMinute?: number;
+  coverage?: { minute: number; status: 'pending' | 'covered' | 'error' };
   joinedMinute?: number;
   resumedAt?: number;
   configId?: number;
@@ -368,7 +368,7 @@ export class LiveJournalStore {
           if (newDay) {
             state.date = date;
             state.keys = [];
-            delete state.lastGapMinute;
+            delete state.coverage;
             delete state.joinedMinute;
           }
           const cfg = isV3 ? undefined : configFor(base, experiment);
@@ -385,8 +385,10 @@ export class LiveJournalStore {
             state.joinedMinute = minute;
             state.resumedAt = batch.timestampMs;
           }
-          const gap = minute === null || prev.status === 'PAUSED' || newDay ? 0 :
-            Math.max(0, minute - (prev.minuteIndex ?? minute) - 1);
+          // 11:30 与 13:00 对应同一根 t119。按实际观察时的闭合分钟计数。
+          const closed = closedMinuteAt(at);
+          const gap = closed === null || prev.status === 'PAUSED' || newDay ? 0 :
+            Math.max(0, closed - (closedMinuteAt(prev.observedAt) ?? closed) - 1);
           const lostThrough = this.pending.get(date)?.quotes.get(symbol);
           if (lostThrough) state.lastQuote = Math.max(state.lastQuote ?? 0, lostThrough);
           const invalid = !state.open && setting.since && (batch.timestampMs <= setting.since ||
@@ -486,18 +488,31 @@ export class LiveJournalStore {
           const missingInput = (invalid && !invalid.includes('在途')) || calculationFailed ||
             (!liveBar && minute !== 0) || (marketMissing && minute !== 0) ||
             (isV3 && (!(quote && quote.open > 0) || (v3Reason && v3Reason !== '等待新闭合分钟')));
-          const missed = missingInput && minute !== null && minute !== state.lastGapMinute;
-          if (missed) state.lastGapMinute = minute;
+          // 同根后续快照的退出另记 CLOSED/BLOCKED，不重复计入分钟覆盖。
+          const consumed = !reason && (consumedV3Bar || (unconsumed && decision && !decision.skipped));
+          const priorCoverage = state.coverage?.minute === closed ? state.coverage.status : undefined;
+          const missed = missingInput && closed !== null && closed >= 0 && !priorCoverage;
+          let gaps = (newDay ? 0 : prev.gaps) + gap;
+          if (closed !== null && closed >= 0 && priorCoverage !== 'error') {
+            if (calculationFailed) {
+              if (priorCoverage !== 'pending') gaps++;
+              state.coverage = { minute: closed, status: 'error' };
+            } else if (consumed) {
+              if (priorCoverage === 'pending') gaps--;
+              state.coverage = { minute: closed, status: 'covered' };
+            } else if (missed) {
+              gaps++;
+              state.coverage = { minute: closed, status: 'pending' };
+            }
+          }
           state.summary = {
             ...identity, joinedAt: prev.joinedAt, observedAt: at, quoteAt, minuteIndex: minute,
-            status: reason ? 'SKIPPED' : 'ACTIVE', reason, gaps: (newDay ? 0 : prev.gaps) + gap + (missed ? 1 : 0),
+            status: reason ? 'SKIPPED' : 'ACTIVE', reason, gaps,
           };
           if (missed || calculationFailed || newDay || changedConfig || prev.minuteIndex !== minute || prev.reason !== reason ||
               prev.status !== state.summary.status || event || consumedV3Bar || (decision && !decision.skipped)) {
             const checks = decision && { ...decision, config: undefined };
-            // 同根后续快照的退出另记 CLOSED/BLOCKED，不重复计入分钟覆盖。
-            const consumed = consumedV3Bar || (unconsumed && decision && !decision.skipped);
-            this.append(state, date, at, !reason && consumed ? 'DECISION' : 'SKIP',
+            this.append(state, date, at, consumed ? 'DECISION' : 'SKIP',
               { minute, gap, missed: !!missed, joined: !old, reason, checks, v3: state.v3, status: state.summary.status }, input(),
               calculationFailed ? 'ERROR:' + quoteAt : null);
           }

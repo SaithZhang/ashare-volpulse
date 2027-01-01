@@ -179,6 +179,20 @@ describe('前向注册表和 V3 实录接线', () => {
     } finally { db.close(); }
   });
 
+  it('同分钟恢复只撤销本分钟暂记缺口，已覆盖后的缺报不重复扣分', () => {
+    const { db, tick } = fixture();
+    try {
+      const gaps = (t: number, ready: boolean, delta = 0) =>
+        tick(t, ready, delta).catalog!.find(c => c.strategyId === 'D')!.score.gaps;
+      expect(gaps(21, true)).toBe(0);
+      expect(gaps(22, false)).toBe(1);
+      expect(gaps(23, false)).toBe(2);
+      expect(gaps(23, true, 3000)).toBe(1);
+      expect(gaps(23, false, 6000)).toBe(1);
+      expect(gaps(25, true)).toBe(2);
+    } finally { db.close(); }
+  });
+
   it('大盘缺失逐标的分钟只计一次，正常未命中和主动停用不增加缺口', () => {
     const { db, toggle, tick } = fixture();
     try {
