@@ -292,17 +292,28 @@ it.skipIf(!home)('隔离快照 588000.SH 逐输入重放、生产评分和离线
     expect(strategies.map(id => recorded[id].floating)).toEqual([20,null,50,null]);
     expect(strategies.map(id => report.offlineFixedPrefix[id].floating)).toEqual([170,140,170,140]);
     expect(report.offlineFixedPrefix.D.ledger).toEqual(report.main.ledger);
-    const { coverage } = report.sparseWithSavedMarketGate;
+    const { coverage, results: sparse } = report.sparseWithSavedMarketGate;
+    const sparseMinutes = strategies.map(id => sparse[id].effective);
+    const sparseBuys = strategies.map(id => sparse[id].ledger.map((t: Trade) => [t.at, t.action, t.price]));
+    expect(strategies.map(id => report.offlineFixedPrefix[id].skipped)).toEqual([
+      [239], [15,54,60,239], [15,239], [15,54,60,239],
+    ]);
     expect(coverage.observed).toBe(frames.length);
     expect(coverage.stale).toBe(3);
     expect(coverage.atMainSignal).toMatchObject({ archivedReady:false, archivedLive:false, price:1.294 });
     if (process.env.VP_REQUIRE_FIX === '1') {
       expect(coverage.atMainSignal).toMatchObject({ aggregatedLive:true,
         proof:{ first:{ price:1.292 }, late:{ price:1.294 } } });
+      expect(sparseMinutes).toEqual([203,86,203,86]);
+      expect(sparseBuys).toEqual([[['10:18:06.449','BUY',1.295]],[],[['10:19:02.859','BUY',1.295]],[]]);
+      expect(strategies.map(id => sparse[id].floating)).toEqual([160,null,160,null]);
       expect(coverage.liveMinutes).toBe(239);
       expect(coverage.lateMinutes).toBe(121);
       expect(recorded.D.decisions).toBe(63);
     } else if (process.env.VP_REQUIRE_FIX === '0') {
+      expect(sparseMinutes).toEqual([68,61,61,61]);
+      expect(sparseBuys).toEqual([[['13:04:02.968','BUY',1.296]],[],[],[]]);
+      expect(strategies.map(id => sparse[id].floating)).toEqual([150,null,null,null]);
       expect(coverage.liveMinutes).toBe(75);
       expect(coverage.atMainSignal).toMatchObject({ aggregatedLive:false });
       expect(recorded.D.decisions).toBe(64);

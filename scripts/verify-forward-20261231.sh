@@ -11,7 +11,7 @@ private_home=$(cd "$(dirname "$snapshot")" && pwd -P)
 temp_base=$(cd "${TMPDIR:-/tmp}" && pwd -P)
 [[ "$private_home" = "$temp_base"/* || "$private_home" = /private/tmp/* ]] || exit 2
 base=$(git rev-parse --verify --end-of-options 'f056f295af4cda01380cef0481c95fe1677b96cf^{commit}')
-target=$(git rev-parse --verify --end-of-options "${2-daed408bff4a401f4cb93d3e9fcbbee2e6d1b9dc}^{commit}")
+target=$(git rev-parse --verify --end-of-options "${2:-HEAD}^{commit}")
 root=$(mktemp -d "${TMPDIR:-/tmp}/volpulse-20261231.XXXXXXXX")
 printf '本地证据目录 %s\n' "$root"
 deps=$(cd node_modules && pwd -P)

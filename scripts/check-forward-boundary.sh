@@ -1,21 +1,24 @@
 #!/bin/bash
 # bash scripts/check-forward-boundary.sh /absolute/path/s.db [修复提交]
 # 仅离线条件实验。真实分钟线按 :59 同步送达，绝不能据此回填历史前向。
-# feat/forward-boundary-check-1231 验收记录：f056f29 对 daed408 三组及类型检查已跑通。
-# 主 D 和静默信号恢复，成绩共同分钟仍受重复包 SKIP 影响。下次用修复提交重跑核对。
 # 13:00 不注入跨午休包。最后一根只用于估值，不追加 15:00 决策。
 set -euo pipefail
 umask 077
-cd "$(git rev-parse --show-toplevel)"
+[[ $# -le 2 ]] || exit 2
+cd "$(dirname "$0")/.."
 export INPUT=${1:?请指定只读快照绝对路径}
-[[ "$INPUT" = /* && -f "$INPUT" ]]
-base=$(git rev-parse --verify f056f29^{commit})
-fix=$(git rev-parse --verify --end-of-options "${2:-daed408}^{commit}")
-out=$(mktemp -d /private/tmp/vp-boundary.XXXXXXXX)
+[[ "$INPUT" = /*/s.db && -f "$INPUT" && ! -L "$INPUT" ]] || exit 2
+private_home=$(cd "$(dirname "$INPUT")" && pwd -P)
+temp_base=$(cd "${TMPDIR:-/tmp}" && pwd -P)
+[[ "$private_home" = "$temp_base"/* || "$private_home" = /private/tmp/* ]] || exit 2
+base=$(git rev-parse --verify f056f295af4cda01380cef0481c95fe1677b96cf^{commit})
+fix=$(git rev-parse --verify --end-of-options "${2:-HEAD}^{commit}")
+out=$(mktemp -d "$temp_base/vp-boundary.XXXXXXXX")
 echo "$out"
 printf 'base=%s\nfix=%s\n' "$base" "$fix" | tee "$out/commits"
 export HOME="$out/home" TZ=Asia/Shanghai
 mkdir "$HOME"
+pids=()
 for t in A B C; do
   ref=$base
   if [[ $t = C ]]; then ref=$fix; fi
@@ -91,7 +94,10 @@ it('整日跨分钟重复包', async () => {
   const signals=(events:AlertEventInput[])=>events.map(e=>[new Date(e.createdAt+28800000).toISOString().slice(11,19),e.minuteIndex,e.eventType,e.fusionMeta!.tradeSide,e.fusionMeta!.triggerPrice]);
   const counts=audit.prepare(`select strategy,sum(kind='SKIP') skipEvents,
     sum(kind='SKIP' and i.observed_at%60000=1000) duplicateSkips,
-    count(distinct case when kind='DECISION' then json_extract(details,'$.minute') end) decisions,
+    sum(kind='DECISION') decisionRows,
+    count(distinct case when kind='DECISION' and json_extract(input,'$.liveBar')
+      and (strategy='D' or json_extract(details,'$.v3.minute')=json_extract(input,'$.closed.minuteIndex'))
+      then json_extract(input,'$.closed.minuteIndex') end) decisions,
     count(distinct case when json_extract(input,'$.liveBar') and json_extract(input,'$.ready') then json_extract(input,'$.closed.minuteIndex') end) ready
     from journal_events e join journal_runs r on e.run=r.id join journal_inputs i on i.id=e.input_id where strategy!='A' group by strategy`).all();
   const summary=ids.map(id=>({id,signals:signals(board.signals.filter(e=>e.strategy===id)),score:board.catalog!.find(c=>c.strategyId===id)!.score}));
@@ -116,10 +122,20 @@ TEST
    node_modules/.bin/vitest run tests/scheduler/boundary.test.ts > "$out/$t.log" 2>&1) &
   pids+=("$!")
 done
-for pid in "${pids[@]}"; do wait "$pid"; done
+failed=0
+for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+if [[ $failed != 0 ]]; then cat "$out"/*.log >&2; exit 1; fi
 # 总结只读生产结果。保留 null，不能把缺估值当零或用看板毛额代替。
 node - "$out" <<'JS'
 const fs = require('node:fs'), dir = process.argv[2];
+const assert = require('node:assert/strict');
+const expected = [
+  ['D','10:16:59',46,1.295,160],
+  ['V3','10:44:59',73,1.297,140],
+  ['V3-BULL','10:19:59',48,1.294,170],
+  ['V3-Bear','10:44:59',73,1.297,140],
+];
+const buy = ([,time,minute,price]) => [[time,minute,'FUSION_BUY','FWD',price]];
 const results = ['A','B','C'].map(t => {
   const r = JSON.parse(fs.readFileSync(dir+'/'+t+'.json','utf8'));
   const [native, common] = r.performance;
@@ -131,9 +147,49 @@ const results = ['A','B','C'].map(t => {
       gaps:row(native).gaps,closed:row(native).closedCount,nativeFloat:row(native).floating,
       commonFloat:row(common).floating,signals:JSON.stringify(signals)};
   }));
+  const broken = t === 'B', minutes = broken ? 1 : 239, gaps = broken ? 238 : 0;
+  assert.equal(r.repeats, t === 'A' ? 0 : 238);
+  assert.equal(r.mainValid,239);
+  assert.deepEqual(r.main,buy(expected[0]));
+  assert.equal(r.mark.price,1.311);
+  assert.equal(r.counts.length,4);
+  assert.equal(r.summary.length,4);
+  for (const p of [native,common]) {
+    assert.equal(p.commonMinutes,minutes);
+    assert.deepEqual(p.costs,{quantity:10000,commissionRate:0.00025,minimumCommission:5,sellRate:0,slippageTicks:0});
+    assert.equal(p.rows.length,4);
+  }
+  for (const item of expected) {
+    const [id,,,price,gross] = item;
+    const count = r.counts.find(x=>x.strategy===id);
+    const {signals,score} = r.summary.find(x=>x.id===id);
+    assert.equal(count.decisions,minutes);
+    assert.equal(count.decisionRows,minutes);
+    assert.equal(count.ready,minutes);
+    assert.equal(count.duplicateSkips,r.repeats);
+    assert.equal(score.gaps,gaps);
+    assert.equal(score.floating,broken ? null : gross);
+    assert.equal(score.realized,null);
+    assert.equal(score.closedCount,0);
+    assert.deepEqual(signals,broken ? [] : buy(item));
+    for (const p of [native,common]) {
+      const row = p.rows.find(x=>x.strategyId===id);
+      assert.equal(row.minutes,minutes);
+      assert.equal(row.gaps,gaps);
+      assert.equal(row.closedCount,0);
+      assert.equal(row.net,null);
+      assert.equal(row.gross,null);
+      assert.equal(row.floating,broken ? null : gross-5);
+      assert.equal(row.incrementalNet,broken ? null : gross-5);
+      assert.equal(row.openCount,broken ? 0 : 1);
+      assert.deepEqual(row.trades.map(x=>[x.status,x.entryPrice,x.endPrice,x.gross,x.cost,x.net]),
+        broken ? [] : [['OPEN',price,r.mark.price,gross,5,gross-5]]);
+    }
+  }
   return {main:r.main,mainValid:r.mainValid,summary:r.summary,executions:r.executions,
     performance:r.performance.map(p=>[p.commonMinutes,p.rows.map(x=>[x.strategyId,x.minutes,x.gaps,x.closedCount,x.net,x.floating])])};
 });
 const [a,,c]=results;
-console.log('A/C 差异字段',Object.keys(a).filter(k=>JSON.stringify(a[k])!==JSON.stringify(c[k])));
+assert.deepEqual(c,a,'修复版重复包与无重复包的交易、评分或执行明细不一致');
+console.log('验收通过，A/C 交易与成绩一致，B 复现漏记');
 JS
