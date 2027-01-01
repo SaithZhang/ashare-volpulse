@@ -28,6 +28,8 @@ export interface JournalPosition extends JournalIdentity {
   entryPrice: number;
   /** V3 跨日价格按引擎口径折算，原始开仓信号不变。 */
   basisDate?: string;
+  /** 同步仓的独立计分基准。entryPrice 仍为主 D 决策成本。 */
+  syncBasis?: number;
   basisUnknown?: boolean;
   stopLossPrice?: number | null;
   endAt: number | null;

@@ -260,7 +260,7 @@ function Row({ row: r, baseline }: { row: PerformanceRow; baseline: boolean }) {
           {' · '}平仓 {d.closedCount} 笔 · 整笔净额 {money(d.realizedNet)} · 浮动 {money(d.floating)} · 增量 {money(d.incrementalNet)}
         </div>) : r.trades.map(t => <div key={t.positionId}>
           {t.side === 'REV' ? '反T' : '正T'} · {({ OPEN: '未平', CLOSED: '已平', RESET: '中止' })[t.status]}
-          {' · '}{t.included ? '计入' : '未计入'} · {stamp.format(t.entryAt)} @ {t.entryPrice}（折算 {t.adjustedEntry ?? '—'}）
+          {' · '}{t.included ? '计入' : '未计入'} · {stamp.format(t.entryAt)} @ {t.entryPrice}（{t.syncBasis !== undefined ? '同步主 D · 前收 ' + t.syncBasis + ' 计分折算' : '折算'} {t.adjustedEntry ?? '—'}）
           → {t.endAt === null ? '—' : stamp.format(t.endAt)} @ {t.endPrice ?? '—'} · 隔夜 {t.overnightCount ?? '—'}
           {' · '}毛额 {money(t.gross)} · 成本 {fixed(t.cost)} · 净额 {money(t.net)} · 共同分钟价净额 {money(t.minuteNet)} <br/>
           最大浮亏 {fixed(t.maxFloatingLoss ?? null)} · 最大回撤 {fixed(t.maxDrawdown ?? null)}

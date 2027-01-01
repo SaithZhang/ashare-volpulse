@@ -47,7 +47,7 @@ function VersionRecords({ journal, locate, item }: Props & { item: JournalCatalo
           const rev = p.side === 'REV';
           return <button className="jm-position" key={p.positionId} onClick={() => locate?.(p, p)}>
             <span>记录 {time(p.entryAt)}{unknownBasis(p) && ' · 跨日成本待核'}</span>
-            <b className={rev ? 'tone-down' : 'tone-up'}>{rev ? 'S' : 'B'} {formatPrice(p.entryPrice, p.symbol)}{basisLabel(p)}</b>
+            <b className={rev ? 'tone-down' : 'tone-up'}>{p.syncBasis !== undefined ? '主 D 成本' : rev ? 'S' : 'B'} {formatPrice(p.entryPrice, p.symbol)}{basisLabel(p)}</b>
             {p.status === 'CLOSED' ? <b className={rev ? 'tone-up' : 'tone-down'}>{rev ? 'B' : 'S'} {formatPrice(p.endPrice, p.symbol)}</b> :
               <span>{p.status === 'RESET' ? '已中止' : rev ? '待买回' : '待卖出'}</span>}
             <span>{p.status === 'OPEN' ? '定位未平仓' : '定位该笔 B/S'} ›</span>

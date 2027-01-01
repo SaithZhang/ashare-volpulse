@@ -26,6 +26,7 @@ export interface PerformanceTrade {
   entryAt: number;
   endAt: number | null;
   entryPrice: number;
+  syncBasis?: number;
   adjustedEntry: number | null;
   endPrice: number | null;
   overnightCount: number | null;

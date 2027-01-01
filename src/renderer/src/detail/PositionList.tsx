@@ -132,7 +132,8 @@ export function PositionList({ market, sizes, rows, history, selection, choose, 
         const qty = fund ? sizes.etf : sizes.stock;
         const mark = !r.ended ? markFor(market, r.symbol, r.lane) : null;
         const end = r.ended ? r.ended.status === '已平仓' ? r.ended.price : null : mark?.price;
-        const gross = r.basisUnknown ? null : amount(r.price, end ?? null, r.reverse, qty);
+        const score = r.syncBasis === undefined || r.basisUnknown ? null : amount(r.syncBasis, end ?? null, r.reverse, qty);
+        const gross = r.basisUnknown && r.syncBasis === undefined ? null : amount(r.price, end ?? null, r.reverse, qty);
         const pct = gross === null ? null : gross / (r.price * qty) * 100;
         return <button className="position-grid position-row" key={r.key} ref={active === r ? activeRow : null} aria-expanded={active === r}
           onClick={() => { clear(); if (active !== r) { choose(r.symbol, r.lane, r.key); setDetail(identity(r)); } }}>
@@ -143,9 +144,10 @@ export function PositionList({ market, sizes, rows, history, selection, choose, 
             <small>{Number.isSafeInteger(qty) && qty > 0 ? qty.toLocaleString('zh-CN') + (fund ? '份' : '股') : '—'}</small></span>
           <span title={mark?.time}>{formatPrice(end, r.symbol)}
             <small>{r.ended ? r.ended.at ? stamp(r.ended.at) : '时间未知' :
-              r.basisUnknown ? '跨日成本待核' : '保护 ' + formatPrice(r.protection, r.symbol)}</small></span>
-          <span className={getSignedToneClass(pct)}><b>{gross === null ? '—' : (gross > 0 ? '+' : '') + gross.toFixed(2) + ' 元'}</b>
-            <small>{formatSignedPct(pct, 2)}</small></span>
+              r.basisUnknown && r.syncBasis === undefined ? '跨日成本待核' : '保护 ' + formatPrice(r.protection, r.symbol)}</small></span>
+          <span className={getSignedToneClass(pct)}><b>{r.syncBasis !== undefined && '持仓 '}{gross === null ? '—' : (gross > 0 ? '+' : '') + gross.toFixed(2) + ' 元'}</b>
+            <small>{r.syncBasis === undefined ? formatSignedPct(pct, 2) :
+              <span className={getSignedToneClass(score)}>同步后 {score === null ? '待核' : score.toFixed(2) + ' 元'}</span>}</small></span>
           <span className="position-link">{active === r ? '收起' : past ? '详情' : '管理'} ›</span>
         </button>;
       })}

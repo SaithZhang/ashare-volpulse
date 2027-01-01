@@ -331,3 +331,21 @@ describe('全宽临时持仓', () => {
     expect(list(market)).toContain('历史记录 4');
   });
 });
+
+it('同步仓同一行情分列主 D 成本毛浮盈和前收后成绩，待核时仍可对账', () => {
+  const market = fixture();
+  const code = '588000.SH';
+  market.intradayBook = undefined;
+  market.watchlist[0].symbol = code;
+  market.watchlist[0].todaySeries[0].price = 1.315;
+  const j = market.liveStrategyJournal!;
+  j.signals = [];
+  Object.assign(j.positions[0], { symbol: code, strategy: 'D', side: 'FWD', entryPrice: 1.294,
+    stopLossPrice: 1.268, syncBasis: 1.311 });
+  const html = render(market);
+  for (const text of ['主 D 成本 1.294','计分基准 1.311','持仓毛浮盈','+210.00 元','同步后成绩','+40.00 元'])
+    expect(html).toContain(text);
+  j.positions[0].basisUnknown = true;
+  expect(render(market)).toContain('+210.00 元');
+  expect(render(market)).not.toContain('+40.00 元');
+});

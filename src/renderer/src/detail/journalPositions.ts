@@ -9,7 +9,7 @@ type Target = Omit<ResetStrategyPositionRequest, 'reason'> | Omit<ResetMainStrat
 export type PositionRow = {
   ended?: { status: '已平仓' | '已中止' | '记录缺口'; at?: number | null; price?: number | null; reason?: string | null };
   key: string; signalId?: number; manual?: string; edited?: boolean; symbol: string; name: string; lane: string; strategy: string; at: number; price: number;
-  reverse: boolean; basisUnknown?: boolean; basis?: string; protection?: number | null; blocked: boolean; target?: Target;
+  reverse: boolean; syncBasis?: number; basisUnknown?: boolean; basis?: string; protection?: number | null; blocked: boolean; target?: Target;
 };
 
 function strategyName(id: string) {
@@ -74,8 +74,8 @@ export function journalRows(market: MarketDashboardState, history = false): Posi
         ended: history ? { status: p.status === 'RESET' ? '已中止' : '已平仓', price: p.status === 'RESET' ? null : p.endPrice, at: p.endAt, reason: p.reason } : undefined,
         symbol: p.symbol, name: p.name, lane: laneId(p), strategy: laneName(p),
         at: p.entryAt, price: p.entryPrice, reverse: p.side === 'REV', blocked: p.blocked,
-        basisUnknown: unknownBasis(p), basis: basisLabel(p),
-        protection: unknownBasis(p) ? null : p.stopLossPrice ?? entry?.fusionMeta.stopLossPrice, target: history ? undefined : { runId: p.runId, positionId: p.positionId } });
+        syncBasis: p.syncBasis, basisUnknown: unknownBasis(p), basis: basisLabel(p),
+        protection: unknownBasis(p) && p.syncBasis === undefined ? null : p.stopLossPrice ?? entry?.fusionMeta.stopLossPrice, target: history ? undefined : { runId: p.runId, positionId: p.positionId } });
     }
   }
   return rows;
@@ -102,7 +102,8 @@ export function markFor(market: MarketDashboardState, symbol: string, lane: stri
       if (journal.readOnly || !summary || summary.quoteAt !== q.timestampMs ||
           summary.observedAt < q.timestampMs || summary.observedAt - q.timestampMs > 60000) return null;
       const version = journal.catalog?.find(v => v.strategyId === summary.strategy && v.version === summary.version);
-      if (version?.openCount === 1 && version.score.floating === null) return null;
+      if (version?.openCount === 1 && version.score.floating === null &&
+          !journal.positions.some(p => p.status === 'OPEN' && laneId(p) === lane && p.syncBasis !== undefined && p.basisUnknown)) return null;
     }
     if (!q.timestampMs || !Number.isFinite(q.price) || !(q.price > 0 && q.volumeShares > 0) ||
         !lastUpdatedAt || Math.floor(lastUpdatedAt / 60000) !== Math.floor(q.timestampMs / 60000) ||

@@ -23,7 +23,7 @@ function LaneSummary({ market, lane, symbol, sizes }: {
   const closed: (number | null)[] = [];
   const open: (number | null)[] = [];
   let resets = 0;
-  let unverified = false;
+  let unverified = false, synced = false;
   if (lane.startsWith('main:')) {
     for (const { entry, exit, canceled, resetAt } of market.intradayBook?.trades ?? []) {
       if (mainLane(entry) !== lane) continue;
@@ -38,8 +38,9 @@ function LaneSummary({ market, lane, symbol, sizes }: {
       if (laneId(p) !== lane) continue;
       if (p.status === 'RESET') { resets++; continue; }
       const done = p.status === 'CLOSED';
+      synced ||= p.syncBasis !== undefined;
       unverified ||= unknownBasis(p);
-      (done ? closed : open).push(unknownBasis(p) ? null : amount(p.entryPrice, done ? p.endPrice : mark, p.side === 'REV', qty));
+      (done ? closed : open).push(unknownBasis(p) ? null : amount(p.syncBasis ?? p.entryPrice, done ? p.endPrice : mark, p.side === 'REV', qty));
     }
   }
   const total = (values: (number | null)[]) => {
@@ -50,7 +51,7 @@ function LaneSummary({ market, lane, symbol, sizes }: {
     }
     return values.length ? sum : null;
   };
-  return <div className="journal-result">当日模拟 · 跨日按整笔 · {qty}{isExchangeFundSymbol(symbol) ? '份' : '股'}
+  return <div className="journal-result">当日模拟 · {synced ? '同步仓仅计前收后增量' : '跨日按整笔'} · {qty}{isExchangeFundSymbol(symbol) ? '份' : '股'}
    {'　'}已平 {closed.length} 笔 · 毛额 {money(total(closed))}
    {'　'}未平 {open.length} 笔 · 浮动 {money(total(open))}　中止 {resets} 笔{unverified && <span className="tone-warn"> · 跨日成本待核</span>}</div>;
 }
@@ -233,9 +234,9 @@ export function LiveJournalPanel({ market, sizes, positions, selection, onSelect
           </button>;
         })}
         {history.map(h => <div className="desk-record" key={h.key}>
-          {stamp(h.at)} {h.reverse ? '反T' : '正T'} {formatPrice(h.price, symbol)} → {h.ended?.at && stamp(h.ended.at)}
+          {stamp(h.at)} {h.reverse ? '反T' : '正T'} {formatPrice(h.price, symbol)}{h.basis} → {h.ended?.at && stamp(h.ended.at)}
           {' '}{h.ended?.status} {h.ended?.status === '已平仓' && <>{formatPrice(h.ended.price, symbol)}
-            {'　'}{h.basisUnknown ? '跨日成本待核' : profit(h.price, h.ended.price ?? null, h.reverse, symbol)}</>}
+            {'　'}{h.basisUnknown ? '跨日成本待核' : profit(h.syncBasis ?? h.price, h.ended.price ?? null, h.reverse, symbol)}</>}
           <small>{h.ended?.reason}</small>
         </div>)}
       </div>
@@ -252,11 +253,12 @@ export function LiveJournalPanel({ market, sizes, positions, selection, onSelect
           <button className="desk-item" aria-pressed={focusedRow ? focusedRow === r : selected === r.lane} onClick={() => choose(r.symbol, r.lane, r.key)}>
             <b>{r.name}</b> {r.symbol} <small>{role} · {r.strategy}</small>
             {r.manual ? (r.reverse ? '反T · 待买回' : '正T · 待卖出') : r.reverse ? '反T · 待买回 B' : '正T · 待卖出 S'}{r.blocked && ' · 封板顺延'}
-            <small>{r.manual ?? stamp(r.at)}　{r.manual ? '登记价' : r.reverse ? 'S' : 'B'} {formatPrice(r.price, r.symbol)}{r.basis}</small>
+            <small>{r.manual ?? stamp(r.at)}　{r.manual ? '登记价' : r.syncBasis !== undefined ? '主 D 成本' : r.reverse ? 'S' : 'B'} {formatPrice(r.price, r.symbol)}{r.basis}</small>
             现价 {formatPrice(mark?.price, r.symbol)} · {mark?.time ?? '缺价或陈旧'}
-            <small>{qty(r.symbol)}{isExchangeFundSymbol(r.symbol) ? '份' : '股'} · {r.basisUnknown ? '跨日成本待核' : '保护 ' + formatPrice(r.protection, r.symbol)}</small>
+            <small>{qty(r.symbol)}{isExchangeFundSymbol(r.symbol) ? '份' : '股'} · {r.basisUnknown && r.syncBasis === undefined ? '跨日成本待核' : '保护 ' + formatPrice(r.protection, r.symbol)}</small>
             {r.edited && <small>已改价，模拟沿用原提示价</small>}
-            {profit(r.price, r.basisUnknown ? null : mark?.price ?? null, r.reverse, r.symbol)}
+            {r.syncBasis !== undefined && <small>持仓毛浮盈 {profit(r.price, mark?.price ?? null, r.reverse, r.symbol)} · 同步后成绩</small>}
+            {profit(r.syncBasis ?? r.price, r.basisUnknown ? null : mark?.price ?? null, r.reverse, r.symbol)}
           </button>
         </div>;
       })}

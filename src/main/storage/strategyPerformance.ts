@@ -28,6 +28,7 @@ interface Lot {
   bases: Map<number, number>;
   invalid?: string;
   incomplete: boolean;
+  archivedDay?: number;
 }
 function history(v: PerformanceVersion) {
   return { v, v3: v.strategyId.startsWith('V3'), marks: new Map<number, Mark>(),
@@ -37,6 +38,7 @@ function history(v: PerformanceVersion) {
 type History = ReturnType<typeof history>;
 interface Details {
   position?: JournalPosition;
+  before?: { open?: JournalPosition };
   prior?: Mark['prior'];
   prev?: number;
   start?: number;
@@ -71,6 +73,20 @@ function load(db: DatabaseSync, runs: Map<string, History>, calendar: string[], 
   let input: Input | undefined;
   for (const row of rows) {
     const date = String(row.trade_date), at = Number(row.recorded_at), day = index.get(date);
+    // SYNC 的日期是实际操作日，可能休市。旧仓只在原日估值，新仓从下一交易日开始计分。
+    if (row.kind === 'SYNC') {
+      const h = runs.get(String(row.run)), d = parse<Details>(row.details), p = d?.position;
+      const origin = p && index.get(dateAt(p.entryAt));
+      if (!h || !p || p.strategy !== h.v.strategyId || p.version !== h.v.version ||
+          !Number.isSafeInteger(at) || dateAt(at) !== date || origin === undefined || origin + 1 >= calendar.length ||
+          p.runId !== row.run || p.symbol !== symbol || !positive(p.syncBasis)) continue;
+      const old = h.lots.get(d?.before?.open?.positionId ?? '');
+      if (old) old.archivedDay = origin;
+      h.lots.set(p.positionId, { entry: p, start: (origin + 1) * 240, bases: new Map(), incomplete: false });
+      h.holding = true;
+      h.warnings.add('同步主 D，原仓封存。同步仓从前收折算计分，仅扣退出费用');
+      continue;
+    }
     if (day === undefined || !Number.isSafeInteger(at) || dateAt(at) !== date) continue;
     const d = parse<Details>(row.details);
     const run = String(row.run);
@@ -131,10 +147,12 @@ function load(db: DatabaseSync, runs: Map<string, History>, calendar: string[], 
     }
     if (row.kind === 'BASIS') {
       const prior = d.prior;
-      const old = lot.bases.get(day - 1) ?? lot.entry.entryPrice;
+      const synced = lot.entry.syncBasis !== undefined;
+      const old = lot.bases.get(day - 1) ?? lot.entry.syncBasis ?? lot.entry.entryPrice;
+      const price = synced ? p.syncBasis : p.entryPrice;
       if (valid && !p.basisUnknown && prior?.tradeDate === calendar[day - 1] && positive(prior.price) &&
-          positive(d.prev) && positive(p.entryPrice) && d.prev === q.prevClose &&
-          Math.abs(p.entryPrice - old * d.prev / prior.price) < 1e-7) lot.bases.set(day, p.entryPrice);
+          positive(d.prev) && positive(price) && d.prev === q.prevClose &&
+          Math.abs(price - old * d.prev / prior.price) < 1e-7) lot.bases.set(day, price);
       else lot.invalid = '跨日 BASIS 缺失或无效';
     }
     if (row.kind === 'CLOSED' || row.kind === 'RESET') {
@@ -177,7 +195,7 @@ export function readStrategyPerformance(db: DatabaseSync, query: StrategyPerform
   const lower = period === 'today' ? asOf : period === 'custom' ? query.startDate! :
     period === 'all' ? '' : calendar.slice(period === '5d' ? -5 : -20)[0] ?? '';
   const observed = db.prepare(`SELECT DISTINCT trade_date FROM journal_events e JOIN journal_runs r ON r.id=e.run
-    WHERE r.symbol=? AND trade_date BETWEEN ? AND ? ORDER BY trade_date`).all(symbol, lower, until).map(r => String(r.trade_date));
+    WHERE r.symbol=? AND e.kind!='SYNC' AND trade_date BETWEEN ? AND ? ORDER BY trade_date`).all(symbol, lower, until).map(r => String(r.trade_date));
   const known = new Set(calendar);
   if (!calendar.length || observed.some(d => !known.has(d))) {
     report.warnings.push('交易日历不全，缺失日期仅展示有日志的样本，跨日不可推算');
@@ -187,7 +205,7 @@ export function readStrategyPerformance(db: DatabaseSync, query: StrategyPerform
     }
   }
   const axis = [...new Set([...calendar, ...observed])].sort();
-  const dates = report.dates = period === 'today' ? [asOf] :
+  const dates = report.dates = period === 'today' ? axis.filter(d => d === asOf) :
     period === 'custom' ? axis.filter(d => d >= query.startDate!) :
     period === 'all' ? axis.filter(d => d >= observed[0]) : calendar.slice(period === '5d' ? -5 : -20);
   if (!dates.length || !axis.includes(dates[0])) {
@@ -198,7 +216,7 @@ export function readStrategyPerformance(db: DatabaseSync, query: StrategyPerform
     report.warnings.push('交易日历长度不足，展示可用部分');
   let from = dates[0];
   const previous = db.prepare(`SELECT kind,details FROM journal_events WHERE run=? AND trade_date<?
-    AND kind IN ('OPEN','BLOCKED','CLOSED','RESET','BASIS') ORDER BY trade_date DESC,id DESC LIMIT 1`);
+    AND kind IN ('OPEN','BLOCKED','CLOSED','RESET','BASIS','SYNC') ORDER BY trade_date DESC,id DESC LIMIT 1`);
   for (const id of runs.keys()) {
     const last = previous.get(id, dates[0]);
     const p = parse<Details>(last?.details)?.position;
@@ -206,7 +224,7 @@ export function readStrategyPerformance(db: DatabaseSync, query: StrategyPerform
   }
   if (from < dates[0] && !known.has(from)) {
     const earlier = db.prepare(`SELECT DISTINCT trade_date FROM journal_events
-      WHERE trade_date>=? AND trade_date<?`).all(from, dates[0]);
+      WHERE kind!='SYNC' AND trade_date>=? AND trade_date<?`).all(from, dates[0]);
     axis.unshift(...earlier.map(r => String(r.trade_date)).filter(d => !known.has(d)));
     axis.sort();
   }
@@ -338,21 +356,28 @@ function score(report: StrategyPerformanceReport, h: History, common: Map<number
   for (const k of h.breaks) lastBreak = Math.max(lastBreak, k);
   for (const lot of h.lots.values()) {
     const p = lot.entry, end = lot.end, startDay = Math.floor(lot.start / 240);
-    const stopDay = lot.stop === undefined ? lastDay : Math.floor(lot.stop / 240);
+    const synced = p.syncBasis !== undefined;
+    const stopDay = lot.archivedDay ?? (lot.stop === undefined ? lastDay : Math.floor(lot.stop / 240));
     if (stopDay < first) continue;
     const stop = lot.stop ?? last.get(stopDay);
     const status = end?.status ?? 'OPEN';
-    if (!end) openCount++;
+    const archived = lot.archivedDay !== undefined;
+    if (!end && !archived) openCount++;
+    // 封存仓沿用原日估值与增量算法，不进入现仓、成交或跨段净值。
+    if (archived) pathValid = false;
+    const brokenEnd = archived
+      ? [...h.breaks].some(k => k >= (stop ?? Infinity) && k < (stopDay + 1) * 240)
+      : lastBreak >= (stop ?? Infinity);
     const rev = p.side === 'REV', multiplier = c.quantity * (rev ? -1 : 1);
-    const entryFee = fee(p.entryPrice, rev);
-    const basis = new Map<number, number>([[startDay, p.entryPrice]]);
+    const entryFee = synced ? 0 : fee(p.entryPrice, rev);
+    const basis = new Map<number, number>(synced ? [] : [[startDay, p.entryPrice]]);
     let reason = lot.invalid ?? null;
     if (status === 'RESET') reason = '重置中止，不产生模拟成交';
-    else if (stop === undefined || stop < lot.start || (!end && lastBreak >= stop)) reason = '未平缺区间末有效估值';
+    else if (stop === undefined || stop < lot.start || (!end && brokenEnd)) reason = '未平缺区间末有效估值';
     else if (strict && (lot.incomplete || !continuous(lot.start, stop))) reason = '开平或未平路径跨共同分钟缺口';
-    for (let day = startDay + 1; day <= stopDay; day++) {
+    for (let day = synced ? startDay : startDay + 1; day <= stopDay; day++) {
       const f = factor(day);
-      const adjusted = h.v3 ? lot.bases.get(day) : f && basis.get(day - 1)! * f;
+      const adjusted = h.v3 || synced ? lot.bases.get(day) : f && basis.get(day - 1)! * f;
       if (!positive(adjusted) || !known.has(axis[day]) || !known.has(axis[day - 1])) {
         reason = '跨日缺交易日历、BASIS 或前收折算依据';
         break;
@@ -361,8 +386,8 @@ function score(report: StrategyPerformanceReport, h: History, common: Map<number
     }
     const adjustedEntry = basis.get(stopDay) ?? null;
     // 快照开仓时，该帧附带的闭合价在开仓之前。未到下一根时只用开仓后的真实快照。
-    const openMark = !h.v3 && stop !== undefined && (stop === lot.start || !strict)
-      ? h.quotes.get(stop)?.at(-1)?.quote ?? (stop === lot.start ? p.entryPrice : marks.get(stop)?.price)
+    const openMark = !h.v3 && stop !== undefined && ((!synced && stop === lot.start) || !strict)
+      ? h.quotes.get(stop)?.at(-1)?.quote ?? (stop === lot.start && !synced ? p.entryPrice : marks.get(stop)?.price)
       : marks.get(stop ?? -1)?.price;
     const price = end ? end.endPrice : openMark ?? null;
     if (!positive(price) && !reason) reason = '缺成交价或估值';
@@ -371,13 +396,13 @@ function score(report: StrategyPerformanceReport, h: History, common: Map<number
     const cost = included ? money(entryFee + (end ? fee(price!, !rev) : 0)) : null;
     const net = gross !== null && cost !== null ? money(gross - cost) : null;
     const a = common.get(lot.start)?.price, b = common.get(stop ?? -1)?.price;
-    const minuteNet = included && !lot.incomplete && end && a && b
+    const minuteNet = !synced && included && !lot.incomplete && end && a && b
       ? money((b - a * adjustedEntry! / p.entryPrice) * multiplier - fee(a, rev) - fee(b, !rev)) : null;
-    trades.push({ positionId: p.positionId, side: p.side, status, entryAt: p.entryAt,
+    const audit: PerformanceTrade = { positionId: p.positionId, side: p.side, status, entryAt: p.entryAt,
       endAt: end?.endAt ?? null, entryPrice: p.entryPrice, adjustedEntry, endPrice: price,
-      overnightCount: adjustedEntry === null ? null : stopDay - startDay, gross, cost, net, minuteNet,
-      included, reason: reason ?? end?.reason ?? null });
-    const audit = trades[trades.length - 1];
+      overnightCount: adjustedEntry === null ? null : stopDay - startDay + Number(synced), gross, cost, net, minuteNet,
+      included, reason: reason ?? end?.reason ?? null, ...(synced ? { syncBasis: p.syncBasis } : {}) };
+    if (!archived) trades.push(audit);
     audit.maxFloatingLoss = audit.maxDrawdown = audit.giveback = audit.soldEarly = null;
     if (!included || stop === undefined || net === null) {
       if (reason) warnings.add(reason);
@@ -425,7 +450,7 @@ function score(report: StrategyPerformanceReport, h: History, common: Map<number
         if (startDay === day) record(-entryFee);
         for (let k = k0; k <= k1; k++) {
           const m = marks.get(k)!;
-          if (k > lot.start || h.v3) record(value(m.price));
+          if (k > lot.start || h.v3 || synced) record(value(m.price));
           if (!h.v3) for (const q of h.quotes.get(k) ?? []) {
             if (!end && strict && k === stop && k > lot.start) continue;
             if (q.at >= p.entryAt && (!end || q.at < end.endAt!)) record(value(q.quote));
@@ -437,6 +462,7 @@ function score(report: StrategyPerformanceReport, h: History, common: Map<number
       }
       previous = current;
     }
+    if (archived) continue;
     if (lotValid) {
       pathCount++;
       loss = Math.max(loss, lotLoss);

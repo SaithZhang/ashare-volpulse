@@ -411,14 +411,33 @@ export class LiveJournalStore {
             ? JSON.stringify([date, bar.minuteIndex, bar.price, bar.cumVolume, bar.cumTurnover, bar.barTurnover,
               quoteAt, quote.source, quote.price, quote.open, quote.prevClose, quote.volumeShares, quote.turnover])
             : undefined;
-          if (!invalid && quoteAt === state.lastQuote && (marketMissing || !retry || state.marketRetry !== retry)) continue;
+          const prior = frame.previousCloseBar;
+          let basisSaved = false;
+          // 同步仓仅折算计分基准，主 D 原始成本、保护价和引擎交收均保持原口径。
+          const synced = state.open;
+          if (synced?.syncBasis !== undefined && synced.basisDate !== date && !invalid) {
+            const prev = quote?.prevClose;
+            if (prior && prior.tradeDate === synced.basisDate &&
+                prior.price > 0 && Number.isFinite(prior.price) && prev && prev > 0 && Number.isFinite(prev) &&
+                prev === item.prevClose) {
+              synced.syncBasis *= prev / prior.price;
+              basisSaved = true;
+              synced.basisDate = date;
+              delete synced.basisUnknown;
+              this.append(state, date, at, 'BASIS', { position: synced, prior, prev }, input());
+            } else synced.basisUnknown = true; // 保持旧日期，下帧可重试。
+          }
+          if (!invalid && quoteAt === state.lastQuote && (marketMissing || !retry || state.marketRetry !== retry)) {
+            // 相同时间戳可以补齐真实前收，绝不重复推进引擎。
+            if (basisSaved) this.save(state);
+            continue;
+          }
           let result: ReturnType<LiveJournalStore['evaluate']> | undefined;
           let calculationFailed = false;
           let v3Reason: string | undefined;
           let consumedV3Bar = false;
           let fill: V3Fill | undefined;
           const previousV3Date = state.v3?.date;
-          const prior = frame.previousCloseBar;
           const missingBasis = state.open && previousV3Date && previousV3Date !== date &&
             (prior?.tradeDate !== previousV3Date || !(prior.price > 0) || !Number.isFinite(prior.price) ||
               !item.prevClose || item.prevClose <= 0 || !Number.isFinite(item.prevClose));
@@ -590,16 +609,19 @@ export class LiveJournalStore {
     const runs = this.runs();
     // 截至所选交易日，每条策略最后一次仓位变动决定是否仍未平。禁止从最新恢复点倒推历史。
     const positions: JournalPosition[] = [];
-    const last = this.db.prepare(`SELECT details FROM journal_events WHERE run=? AND trade_date<=?
-      AND kind IN ('OPEN','BLOCKED','CLOSED','RESET','BASIS') ORDER BY trade_date DESC,id DESC LIMIT 1`);
+    // 其他实验继续使用原有的仓位事件部分索引。
+    const last = (sync: boolean) => this.db.prepare(`SELECT details FROM journal_events WHERE run=? AND trade_date<=?
+      AND kind IN ('OPEN','BLOCKED','CLOSED','RESET','BASIS'${sync ? ",'SYNC'" : ''}) ORDER BY trade_date DESC,id DESC LIMIT 1`);
+    const standard = last(false), withSync = last(true);
     for (const r of runs) {
-      const record = last.get(r.summary.runId, tradeDate);
+      const { symbol, strategy, version, runId } = r.summary;
+      const record = (symbol === '588000.SH' && strategy === 'D' && version === '1' ? withSync : standard).get(runId, tradeDate);
       if (record) {
         const { position } = JSON.parse(String(record.details));
         if (position.status === 'OPEN') {
           if (position.basisDate && position.basisDate !== tradeDate) {
             position.basisUnknown = true;
-            position.stopLossPrice = null;
+            if (position.syncBasis === undefined) position.stopLossPrice = null;
           }
           positions.push(position);
         }
@@ -616,8 +638,12 @@ export class LiveJournalStore {
     const summaries = runs.filter(r => getShanghaiParts(r.summary.observedAt).dateStr === tradeDate)
       .map(r => r.summary);
     const warnings: string[] = [];
-    if (positions.some(p => p.basisUnknown && p.status !== 'RESET'))
+    if (positions.some(p => p.syncBasis !== undefined))
+      warnings.push('588000.SH 前向 D 已同步主 D，原仓封存。仅计同步前收盘后增量，不计买入费');
+    if (positions.some(p => p.basisUnknown && p.status !== 'RESET' && p.syncBasis === undefined))
       warnings.push('跨日成本尚未核验，相关持仓保护价和盈亏未知');
+    if (positions.some(p => p.basisUnknown && p.status !== 'RESET' && p.syncBasis !== undefined))
+      warnings.push('前向 D 前收待核，同步后成绩暂不可用');
     if (runs.some(r => getShanghaiParts(r.summary.observedAt).dateStr > tradeDate &&
         getShanghaiParts(r.summary.joinedAt).dateStr <= tradeDate)) {
       warnings.push('历史记录仅还原当时信号和持仓，部分运行摘要不可用');
@@ -678,7 +704,7 @@ export class LiveJournalStore {
         for (const p of items) {
           const price = p.status === 'OPEN' ? marks.get(p.symbol) : p.endPrice;
           if (p.basisUnknown || !price || price <= 0 || !Number.isFinite(price) || !(p.entryPrice > 0)) return null;
-          total += (Math.round(price * 1000) - Math.round(p.entryPrice * 1000)) * (p.side === 'REV' ? -1 : 1);
+          total += (Math.round(price * 1000) - Math.round((p.syncBasis ?? p.entryPrice) * 1000)) * (p.side === 'REV' ? -1 : 1);
         }
         return total * size / 1000;
       };

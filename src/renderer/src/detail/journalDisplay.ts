@@ -8,6 +8,7 @@ export function unknownBasis(p: JournalPosition) {
 }
 
 export function basisLabel(p: JournalPosition) {
+  if (p.syncBasis !== undefined) return '（同步主 D · 计分基准 ' + (p.basisUnknown ? '待核' : p.syncBasis.toFixed(3)) + '）';
   if (!p.basisDate || p.basisDate === getShanghaiParts(p.entryAt).dateStr) return '';
   return p.basisUnknown ? '（前期基准）' : '（折算）';
 }
