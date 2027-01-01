@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite';
 import react from '@vitejs/plugin-react';
+import pkg from './package.json';
 
 const rawMirrorEnv = process.env.VOLPULSE_UPDATE_MIRROR_BASE_URL?.trim();
 const injectedMirrorBaseUrl =
@@ -17,7 +18,16 @@ const updateMirrorDefine =
 
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin()],
+    plugins: [externalizeDepsPlugin(), {
+      name: 'mac-payload-version',
+      generateBundle() {
+        if (process.platform !== 'darwin') return;
+        this.emitFile({ type: 'asset', fileName: 'payload-version.json', source: JSON.stringify({
+          name: pkg.name, version: pkg.version, electron: pkg.devDependencies.electron,
+          platform: process.platform, arch: process.arch,
+        }) });
+      },
+    }],
     define: updateMirrorDefine,
     resolve: {
       alias: {

@@ -25,6 +25,7 @@
     "electron.vite.config.ts",
     "vitest.config.mts",
     "scripts/forward-d-baseline.mts",
+    "scripts/mac-payload.mts",
     "src/shared/**/*",
     "src/core/**/*",
     "src/main/**/*",

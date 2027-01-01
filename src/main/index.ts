@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { app, ipcMain, safeStorage, shell, utilityProcess } from 'electron';
 import { isFusionAlertEventType } from '../core/fusionStrategyEngine';
@@ -102,8 +102,14 @@ if (isDevMode) {
   }
 }
 
-async function initServices(): Promise<void> {
+async function initServices(): Promise<string> {
   const userDataDir = app.getPath('userData');
+  const localPayload = process.platform === 'darwin' && app.isPackaged &&
+    __dirname === path.join(userDataDir, 'local-build', 'current.asar', 'main');
+  // 固定入口已验证整包签名。只用业务版本展示和检查更新，不改变宿主身份。
+  const businessVersion: string = localPayload
+    ? JSON.parse(readFileSync(path.join(__dirname, 'payload-version.json'), 'utf8')).version
+    : app.getVersion();
   try {
     migrateLegacyUserDataDir(userDataDir);
   } catch (err: unknown) {
@@ -360,9 +366,7 @@ async function initServices(): Promise<void> {
 
     runtime.scheduler = new PollingScheduler({
       // 仅个人 Mac 固定启动器加载的日用归档，开发、回放和其他分发不接通。
-      parity: process.platform === 'darwin' && app.isPackaged &&
-        __dirname === path.join(userDataDir, 'local-build', 'current.asar', 'main')
-        ? createForwardDParity(database, userDataDir) : undefined,
+      parity: localPayload ? createForwardDParity(database, userDataDir) : undefined,
       database,
       primarySnapshotProvider: tencentProvider,
       secondarySnapshotProvider: sinaProvider,
@@ -410,7 +414,7 @@ async function initServices(): Promise<void> {
 
   runtime.updateService = new UpdateService({
     database,
-    currentVersion: app.getVersion(),
+    currentVersion: businessVersion,
     platform: process.platform,
     arch: process.arch,
     isPackaged: app.isPackaged,
@@ -431,13 +435,14 @@ async function initServices(): Promise<void> {
       runtime.windowManager?.broadcast(IPC_CHANNELS.UPDATE_STATE_UPDATED, state);
     },
   });
+  return businessVersion;
 }
 
-function registerIpc(): void {
+function registerIpc(businessVersion: string): void {
   registerAllIpcHandlers({
     ipcMain,
     runtime,
-    getAppVersion: () => app.getVersion(),
+    getAppVersion: () => businessVersion,
     openExternalUrl: (url) => shell.openExternal(url),
     buildShellState: () => buildShellState(runtime),
     syncShellState: () => syncShellState(runtime),
@@ -472,8 +477,8 @@ if (replayCliParseError) {
       if (process.platform === 'darwin') {
         app.dock?.hide();
       }
-      await initServices();
-      registerIpc();
+      const businessVersion = await initServices();
+      registerIpc(businessVersion);
 
       if (runtime.shellSettings) {
         runtime.bossKeyManager?.registerInitial(runtime.shellSettings.bossKey);
