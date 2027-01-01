@@ -44,6 +44,13 @@ export class AppDatabase {
   private closed = false;
   private journalStore?: LiveJournalStore;
 
+  /** 只读已提交的分钟覆盖，ACTIVE 也可能只是一次重复报价。 */
+  readForwardDCheckpoint(): import('../scheduler/forwardDParity').ForwardCheckpoint | undefined {
+    const row = this.db.prepare(`SELECT state FROM journal_runs
+      WHERE symbol='588000.SH' AND strategy='D' AND version='1'`).get();
+    return row && JSON.parse(String(row.state));
+  }
+
   get journal(): LiveJournalStore {
     return this.journalStore ??= new LiveJournalStore(this.db);
   }

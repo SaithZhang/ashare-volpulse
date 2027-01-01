@@ -12,6 +12,7 @@ import {
   ENCRYPTED_PLUGIN_SECRETS_FILENAME,
 } from '../shared/constants';
 import { IPC_CHANNELS } from '../shared/ipc';
+import { createForwardDParity } from './alerts/forwardDNotice';
 import { AlertDispatcher } from './alerts';
 import { registerAllIpcHandlers } from './ipc';
 import {
@@ -359,6 +360,10 @@ async function initServices(): Promise<void> {
     });
 
     runtime.scheduler = new PollingScheduler({
+      // 仅个人 Mac 固定启动器加载的日用归档，开发、回放和其他分发不接通。
+      parity: process.platform === 'darwin' && app.isPackaged &&
+        __dirname === path.join(userDataDir, 'local-build', 'current.asar', 'main')
+        ? createForwardDParity(database, userDataDir) : undefined,
       database,
       primarySnapshotProvider: tencentProvider,
       secondarySnapshotProvider: sinaProvider,

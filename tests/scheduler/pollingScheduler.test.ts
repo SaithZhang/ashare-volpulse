@@ -11,6 +11,7 @@ import {
   type MarketDataProvider,
 } from '../../src/main/providers';
 import { PollingScheduler } from '../../src/main/scheduler';
+import { ForwardDParity } from '../../src/main/scheduler/forwardDParity';
 import { DashboardStateBuilder } from '../../src/main/scheduler/dashboardStateBuilder';
 import { createSchedulerMarketStore } from '../../src/main/scheduler/schedulerHelpers';
 import { journalExperiments, LiveJournalStore, type JournalExperiment } from '../../src/main/storage/liveStrategyJournal';
@@ -2552,7 +2553,7 @@ describe('PollingScheduler', () => {
 });
 
 // 真实调度、回补、分钟聚合、引擎和 SQLite；仅替换外部行情和时钟。
-function journalFixture(db: AppDatabase, alerts = false, day = '2026-11-24') {
+function journalFixture(db: AppDatabase, alerts = false, day = '2026-11-24', parity?: ForwardDParity) {
   let now = shanghaiToTimestampMs(day, 9, 59, 15);
   let price = 1.005;
   let missing = false;
@@ -2596,7 +2597,8 @@ function journalFixture(db: AppDatabase, alerts = false, day = '2026-11-24') {
     hithinkProvider: createFakeHithink({ configured: true,
       tradingDays: ['2026-11-22', '2026-11-23', '2026-11-24', '2026-11-25'] }),
     nowFn: () => now, sleepFn: async () => {}, backfillDelayMs: 0, onAlertTriggered: dispatch,
-    fusionStrategy: { enabled: true, maxEntriesPerDay: 2 }, alertConfig: { enabled: alerts },
+    parity, fusionStrategy: { enabled: true, maxEntriesPerDay: 2, ...(parity ? { etfStrategy: 'D' } : {}) },
+    alertConfig: { enabled: alerts },
   });
   return { scheduler, dispatch, tick: async (offset = 0, nextPrice = 1.005, skip = false, lag = 0) => {
     quoteLag = lag;
@@ -3269,7 +3271,7 @@ describe('588000 收盘报价与盘中判断分离', () => {
   const symbol = '588000.SH', day = '2026-11-24';
   const version = { strategyId: 'V3', version: 'd7508da-1' };
   const query = { symbol, period: 'today', mode: 'native', versions: [version], baseline: version } as const;
-  async function setup(pm: boolean) {
+  async function setup(pm: boolean, check = false) {
     const { parseHithinkSnapshotData } = await import('../../src/main/providers/hithinkProvider');
     const { readStrategyPerformance } = await import('../../src/main/storage/strategyPerformance');
     const dir = mkdtempSync(join(process.cwd(), '.close-test-'));
@@ -3302,10 +3304,12 @@ describe('588000 收盘报价与盘中判断分离', () => {
       }),
     });
     const dispatch = vi.fn((event: AlertEventInput) => db.insertAlertEvent(event));
-    const scheduler = new PollingScheduler({ database: db, primarySnapshotProvider: provider,
+    const notices = vi.fn();
+    const parity = new ForwardDParity(() => db.readForwardDCheckpoint(), vi.fn(), notices);
+    const scheduler = new PollingScheduler({ database: db, parity: check ? parity : undefined, primarySnapshotProvider: provider,
       primaryIntradayProvider: provider, secondarySnapshotProvider: createFakeProvider('sina'),
       secondaryIntradayProvider: createFakeProvider('eastmoney'), hithinkProvider: createFakeHithink({configured:true}),
-      fusionStrategy: { enabled: true }, alertConfig: { enabled: true }, nowFn: () => now,
+      fusionStrategy: { enabled: true, ...(check ? { etfStrategy: 'D' } : {}) }, alertConfig: { enabled: true }, nowFn: () => now,
       sleepFn: async () => {}, backfillDelayMs: 0, onAlertTriggered: dispatch });
     const tick = (request: number, quote = request, lag = 0, source = 'normal', next = 1) => {
       now = edge + request; stamp = edge + quote; delay = lag; kind = source; price = next;
@@ -3317,9 +3321,24 @@ describe('588000 收盘报价与盘中判断分离', () => {
     const snapshot = () => ({ alerts: dispatch.mock.calls, positions: db.getFusionPositions(),
       events: audit.prepare("SELECT kind,recorded_at,rule FROM journal_events ORDER BY id").all(),
       signals: db.journal.snapshot(day).signals.length });
-    return { db, audit, edge, tick, report, warnings, evidence, snapshot, provider,
+    return { db, audit, notices, edge, tick, report, warnings, evidence, snapshot, provider,
       close() { audit.close(); db.close(); rmSync(dir, { recursive: true, force: true }); } };
   }
+
+  it.each([false, true])('双 D 真实调度收尾保留最后一根缺判，终态不补信号 pm=%s', async pm => {
+    const f = await setup(pm, true);
+    try {
+      await f.tick(-65000);
+      vi.spyOn(f.db, 'readForwardDCheckpoint').mockReturnValue(undefined);
+      await f.tick(-2000);
+      expect(f.notices).not.toHaveBeenCalled();
+      const after = await f.tick(2000);
+      expect(after.parityWarning).toContain((pm ? '14:58' : '11:28') + ' 无法核验');
+      expect(f.notices).toHaveBeenCalledExactlyOnceWith(after.parityWarning);
+      await f.tick(18000);
+      expect(f.notices).toHaveBeenCalledTimes(1);
+    } finally { f.close(); }
+  });
 
   it.each([false, true])('整点收到上一分钟旧报，缺终态不能制造闭合来源 pm=%s', async pm => {
     const f = await setup(pm);
@@ -3440,4 +3459,51 @@ describe('588000 收盘报价与盘中判断分离', () => {
       expect(cold.audit.prepare("SELECT 1 FROM sqlite_master WHERE name='journal_close_quotes'").get()).toBeUndefined();
     } finally { cold.close(); }
   });
+});
+
+it('采集完成后自动检查双 D，前向缺失只进 HUD 和校验出口', async () => {
+  const db = new AppDatabase(':memory:');
+  const notify = vi.fn();
+  const read = vi.spyOn(db, 'readForwardDCheckpoint');
+  const audit = vi.fn();
+  const parity = new ForwardDParity(() => db.readForwardDCheckpoint(), audit, notify);
+  const { tick, dispatch } = journalFixture(db, true, undefined, parity);
+  try {
+    await tick();
+    const state = await tick(46000);
+    expect(read).toHaveBeenCalled();
+    expect(db.readForwardDCheckpoint()?.coverage).toMatchObject({ minute: 29, status: 'covered' });
+    expect(state.parityWarning).toBeUndefined();
+    expect(notify).not.toHaveBeenCalled();
+    expect(audit).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('首次配对'));
+    dispatch.mockClear();
+    read.mockReturnValue(undefined);
+    await tick(3000);
+    const failed = await tick(16000);
+    expect(failed.parityWarning).toContain('前向 D');
+    expect(notify).toHaveBeenCalledExactlyOnceWith(failed.parityWarning);
+    expect(dispatch).not.toHaveBeenCalled();
+    read.mockRestore();
+    expect((await tick(3000)).parityWarning).toBeUndefined();
+  } finally { db.close(); }
+});
+
+it('前向 D 单独停用，真实主 D 开仓仍派发，校验独立提示单边缺信号', async () => {
+  const db = new AppDatabase(':memory:');
+  const notify = vi.fn();
+  const parity = new ForwardDParity(() => db.readForwardDCheckpoint(), vi.fn(), notify);
+  const { tick, dispatch } = journalFixture(db, true, undefined, parity);
+  try {
+    const tradeDate = '2026-11-24';
+    expect(db.journal.setEnabled({ strategyId: 'D', version: '1', revision: 0, enabled: false, tradeDate },
+      shanghaiToTimestampMs(tradeDate, 9, 58)).ok).toBe(true);
+    await tick();
+    const state = await tick(60000);
+    expect(state.liveStrategyJournal?.signals.some(s => s.strategy === 'A')).toBe(true);
+    expect(dispatch.mock.calls.filter(([e]) => e.symbol === '588000.SH')).toHaveLength(1);
+    const failed = await tick(16000);
+    expect(failed.parityWarning).toContain('信号 主 D FWD开BUY@1.005 / 前向 D 无');
+    expect(notify).toHaveBeenCalledWith(failed.parityWarning);
+    expect(db.getFusionPositions().find(p => p.symbol === '588000.SH')?.status).toBe('OPEN');
+  } finally { db.close(); }
 });

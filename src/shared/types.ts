@@ -574,6 +574,7 @@ export interface CollectorStatus {
 
 /** 推送给渲染进程的完整看板状态 */
 export interface MarketDashboardState {
+  parityWarning?: string;
   liveStrategyJournal?: import('./liveStrategyJournal').LiveStrategyJournal;
   status: CollectorStatus;
   marketTotal: MarketTotalState;

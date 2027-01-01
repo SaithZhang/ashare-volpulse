@@ -338,6 +338,13 @@ export function HudContent({
     );
   };
 
+  const parityBanner = !replay && market?.parityWarning && (
+    <div role="alert" className="hud-conflict-banner no-drag" title={market.parityWarning}
+      style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'block' }}>
+      ⚠ 系统校验 · {market.parityWarning}
+    </div>
+  );
+
   if (isMinimal) {
     return (
       <div className="hud-viewport hud-viewport-minimal">
@@ -377,6 +384,7 @@ export function HudContent({
               </button>
             </div>
           </header>
+          {parityBanner}
 
           {shell?.bossKeyStatus.conflictMessage && (
             <div
@@ -582,6 +590,7 @@ export function HudContent({
           </div>
         </header>
 
+        {parityBanner}
         {/* 老板键冲突提示 */}
         {shell?.bossKeyStatus.conflictMessage && (
           <div

@@ -107,6 +107,7 @@ export interface DashboardStateBuilderOptions {
   indexThresholds?: ManagedIndexThresholdMap;
   fusionStrategy?: Partial<FusionStrategyConfig>;
   isStopped: () => boolean;
+  parity?: import('./forwardDParity').ForwardDParity;
   onAlertTriggered?: (event: AlertEventInput) => void;
 }
 
@@ -163,9 +164,11 @@ export class DashboardStateBuilder {
   private energyConfig: EnergyEngineConfig;
   private marketThresholds: MarketThresholdRules;
   private indexThresholds: ManagedIndexThresholdMap;
+  private readonly parity?: DashboardStateBuilderOptions['parity'];
   private readonly recentAlerts: AlertEventInput[] = [];
 
   constructor(options: DashboardStateBuilderOptions) {
+    this.parity = options.parity;
     this.db = options.database;
     this.store = options.store;
     this.getPredictionProfile = options.getPredictionProfile;
@@ -727,7 +730,21 @@ export class DashboardStateBuilder {
       }
     }
 
+    let parityWarning: string | undefined;
+    if (this.parity && ctx.journalFrame && ctx.displayTradeDate && !this.isStopped()) {
+      const symbol = '588000.SH';
+      const input = fusionSymbols.find(item => item.symbol === symbol);
+      const state = fusion.symbolStates[symbol];
+      parityWarning = this.parity.check({
+        date: ctx.displayTradeDate, phase: ctx.phase, live: continuous, at: ctx.nowMs,
+        observedAt: ctx.journalFrame.observedAt, journal: liveStrategyJournal,
+        enabled: fusionEnabled && !!input?.enabled && state?.etfStrategy === 'D',
+        main: fusion.positions.find(p => p.symbol === symbol), events: fusionResult.triggeredEvents,
+        mark: !stale && input?.snapshotValid ? input.price : null,
+      });
+    }
     return {
+      parityWarning,
       liveStrategyJournal,
       status,
       marketTotal,

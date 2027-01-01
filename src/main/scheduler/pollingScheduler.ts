@@ -99,6 +99,7 @@ export interface PollingSchedulerOptions {
   /** 状态更新回调（主进程用于推送 IPC） */
   onStateUpdate?: (state: MarketDashboardState) => void;
   /** 告警事件派发入口（Phase 4 接入通知与提示音） */
+  parity?: import('./forwardDParity').ForwardDParity;
   onAlertTriggered?: (event: AlertEventInput) => void;
   /** 新增/补齐分钟分时或竞价快照落盘后的通知回调（供独立复盘回放按需刷新缓存） */
   onRecordedDataUpdated?: (tradeDates: readonly string[]) => void;
@@ -272,6 +273,7 @@ export class PollingScheduler {
       indexThresholds: options.indexThresholds,
       fusionStrategy: options.fusionStrategy,
       isStopped,
+      parity: options.parity,
       onAlertTriggered: options.onAlertTriggered,
     });
 
