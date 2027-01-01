@@ -13,6 +13,7 @@ import {
   evaluateEnergy,
   formatBaselineCopy,
   getElapsedSecondsInMinute,
+  getShanghaiParts,
   resolveAlertConfig,
   minuteIndexToLabel,
   shanghaiToTimestampMs,
@@ -497,9 +498,17 @@ export class DashboardStateBuilder {
     const continuous = ctx.mode === 'LIVE' && currentMinuteIndex !== null;
     // 分时回补有时会带回本分钟的暂估值。信号只能用已收盘的分钟，快照必须已推进到当前分钟。
     const lastClosedIndex = continuous ? closedMinuteAt(ctx.nowMs) : null;
+    const receivedFrame = ctx.journalFrame;
+    // 共享缓存仍可展示，但本轮拒绝或缺失的报价不能参与主提醒或前向判断。
+    const alignedFrame = !receivedFrame || (receivedFrame.observedAt >= ctx.nowMs &&
+      getShanghaiParts(receivedFrame.observedAt).dateStr === ctx.displayTradeDate &&
+      timestampToMinuteIndex(receivedFrame.observedAt) === currentMinuteIndex &&
+      closedMinuteAt(receivedFrame.observedAt) === lastClosedIndex);
     const isCurrent = (snap: QuoteSnapshot | null | undefined): snap is QuoteSnapshot =>
       continuous && !!snap && snap.tradeDate === ctx.displayTradeDate &&
-      timestampToMinuteIndex(snap.timestampMs) === currentMinuteIndex;
+      timestampToMinuteIndex(snap.timestampMs) === currentMinuteIndex && closedMinuteAt(snap.timestampMs) === lastClosedIndex &&
+      alignedFrame && (!receivedFrame || (receivedFrame.quotes.get(snap.symbol) === snap &&
+        snap.timestampMs <= receivedFrame.observedAt));
     const csi1000Snap = this.store.latestSnapshots.get('000852.SH');
     const sse50Snap = this.store.latestSnapshots.get('000016.SH');
     const marketProfile = this.getPredictionProfile(MARKET_TOTAL_SYMBOL, ctx.displayTradeDate);
@@ -691,11 +700,7 @@ export class DashboardStateBuilder {
         if (continuous) {
           try {
             const frame = ctx.journalFrame;
-            const fresh = (sym: string) => {
-              const q = frame.quotes.get(sym);
-              return isCurrent(q) && q === this.store.latestSnapshots.get(sym) && q.timestampMs <= frame.observedAt &&
-                closedMinuteAt(q.timestampMs) === lastClosedIndex;
-            };
+            const fresh = (sym: string) => isCurrent(this.store.latestSnapshots.get(sym));
             const marketBars = MARKET_TOTAL_COMPONENTS.map(sym => {
               const bar = this.store.todayBars.get(sym)?.find(b => b.minuteIndex === lastClosedIndex);
               return { symbol: sym, bar };
@@ -707,8 +712,7 @@ export class DashboardStateBuilder {
             const v3Ready = marketReceived && entryDataReady && v3Market.spreadPct !== null &&
               v3Market.mktCumPctPrev !== null && ['000852.SH', '000016.SH'].every(fresh);
             const prev = this.store.prevBars.get('588000.SH')?.at(-1);
-            const symbols = fusionSymbols.map(item => fresh(item.symbol) ? item : { ...item, snapshotValid: false });
-            journal.record({ ...batch, symbols, entryDataReady: entryDataReady && marketReceived },
+            journal.record({ ...batch, symbols: fusionSymbols, entryDataReady: entryDataReady && marketReceived },
               fusionConfig, { ...frame, marketEvidence, v3Market, v3Ready, previousCloseBar: prev?.minuteIndex === 239 &&
                 prev.tradeDate === ctx.prevTradeDate ? { tradeDate: prev.tradeDate, price: prev.price } : undefined });
           } catch {

@@ -2720,6 +2720,26 @@ describe('前向闭合分钟来源', () => {
       } finally { f.close(); }
     });
 
+  it.each(['同戳变价', '未来报价', '时间倒退', '跨日'])('主 D 不借缓存处理%s，合法新价仍可开仓及止损', async mode => {
+    const f = setup();
+    try {
+      await f.tick(-55000);
+      await f.tick(2000, 1000, -2000);
+      const stamp = mode === '同戳变价' ? 1000 : mode === '未来报价' ? 20000 : mode === '跨日' ? -86400000 : 0;
+      await f.tick(4000, stamp, 3000, 1.25);
+      expect(f.db.getFusionPositions().some(p => p.status === 'OPEN')).toBe(false);
+      expect(f.decisions()).toHaveLength(0);
+      await f.tick(7000, 1000, 6000);
+      expect(f.db.getFusionPositions()[0]).toMatchObject({ status: 'OPEN', entryPrice: 1.294 });
+      await f.tick(9000, stamp, 8000, 1.25);
+      expect(f.db.getFusionPositions()[0].status).toBe('OPEN');
+      const state = await f.tick(11000, 10000, 10000, 1.25);
+      expect(f.db.getFusionPositions()[0].status).toBe('CLOSED');
+      expect(state.liveStrategyJournal?.signals.filter(s => s.strategy === 'D').map(s => s.createdAt).sort())
+        .toEqual([edge + 7000, edge + 11000]);
+    } finally { f.close(); }
+  });
+
   it('大盘迟到，同一标的报价仅重试未消费分钟，新报价仍可止损', async () => {
     const f = setup();
     try {
@@ -3269,6 +3289,7 @@ describe('588000 收盘报价与盘中判断分离', () => {
         const map = new Map<string, QuoteSnapshot>();
         for (const code of codes) {
           if (code === symbol && kind === 'missing') continue;
+          if (code === '399106.SZ' && kind === 'market-missing') continue;
           const snap = makeSnapshot({ symbol: code, tradeDate: day, timestampMs: stamp, turnover: 20000000, price, prevClose: 1 });
           snap.volumeShares = 20000000;
           if (code === symbol && kind.startsWith('ths')) {
@@ -3299,6 +3320,33 @@ describe('588000 收盘报价与盘中判断分离', () => {
     return { db, audit, edge, tick, report, warnings, evidence, snapshot, provider,
       close() { audit.close(); db.close(); rmSync(dir, { recursive: true, force: true }); } };
   }
+
+  it.each([false, true])('整点收到上一分钟旧报，缺终态不能制造闭合来源 pm=%s', async pm => {
+    const f = await setup(pm);
+    try {
+      await f.tick(-65000);
+      await f.tick(0, -59000);
+      await f.tick(2000, 1000, 0, 'missing');
+      expect(f.db.getIntradayBars(symbol, day).find(b => b.minuteIndex === (pm ? 239 : 119))).toBeUndefined();
+      if (!pm) await f.tick(5401000);
+      expect(f.audit.prepare(`SELECT count(*) n FROM journal_events e JOIN journal_inputs i ON i.id=e.input_id
+        WHERE e.kind='DECISION' AND json_extract(i.input,'$.closed.minuteIndex')=?`).get(pm ? 239 : 119)?.n).toBe(0);
+    } finally { f.close(); }
+  });
+
+  it('午收标的准时、大盘未齐，重复补抓不冲掉原凭据，下午只消费一次', async () => {
+    const f = await setup(false);
+    try {
+      await f.tick(-65000); await f.tick(-2000); await f.tick(0, 0, 0, 'market-missing');
+      await f.tick(2000, 0);
+      await f.tick(5401000); await f.tick(5404000);
+      const rows = f.audit.prepare(`SELECT r.strategy, e.recorded_at, json_extract(i.input,'$.evidence.first.receivedAt') firstAt
+        FROM journal_events e JOIN journal_runs r ON r.id=e.run JOIN journal_inputs i ON i.id=e.input_id
+        WHERE r.strategy IN ('D','V3') AND e.kind='DECISION' AND json_extract(i.input,'$.closed.minuteIndex')=119
+        ORDER BY r.strategy`).all();
+      expect(rows).toEqual(['D', 'V3'].map(strategy => ({ strategy, recorded_at: f.edge + 5401000, firstAt: f.edge })));
+    } finally { f.close(); }
+  });
 
   it.each([false, true])('跨过整秒的真实补抓只留行情，原决策、主提醒、成交不变 pm=%s', async pm => {
     const f = await setup(pm);

@@ -86,7 +86,9 @@ export class MinuteBarAggregator {
     const { secondsOfDay: nowSecOfDay } = getShanghaiParts(nowMs);
 
     const received = getShanghaiParts(receivedAt);
+    if (receivedAt < nowMs || received.dateStr !== getShanghaiParts(nowMs).dateStr) return;
     const current = timestampToMinuteIndex(receivedAt);
+    const atEdge = resolveSnapshotMinute(receivedAt)?.elapsedSeconds === 60;
     for (const [symbol, snap] of snapshots) {
       const latest = this.store.latestSnapshots.get(symbol);
       if (snap.symbol !== symbol || !Number.isFinite(snap.timestampMs) || snap.timestampMs > receivedAt ||
@@ -94,6 +96,9 @@ export class MinuteBarAggregator {
           (latest && latest.timestampMs > snap.timestampMs)) continue;
       if (latest && current !== null && latest.timestampMs === snap.timestampMs &&
           (latest.price !== snap.price || latest.turnover !== snap.turnover || latest.volumeShares !== snap.volumeShares)) continue;
+      const resolvedMinute = resolveSnapshotMinute(snap.timestampMs);
+      // 收盘整秒与前一分钟共用索引，不能拿盘内旧报冒充端点。
+      if (atEdge && resolvedMinute?.elapsedSeconds !== 60) continue;
       this.store.latestSnapshots.set(symbol, snap);
 
       if (!displayTradeDate || snap.tradeDate !== displayTradeDate) {
@@ -140,10 +145,17 @@ export class MinuteBarAggregator {
       }
 
       // 连续竞价阶段维护分钟聚合并在分钟闭合时落盘 intraday_bars（含 11:30:xx / 15:00:xx 收盘延迟推送）
-      const resolvedMinute = resolveSnapshotMinute(snap.timestampMs);
       if (!resolvedMinute) continue;
 
       const { minuteIndex, elapsedSeconds } = resolvedMinute;
+      if (elapsedSeconds === 60) {
+        // 完全相同的终态补抓保留原对象和接收时刻。修订值仍落行情，不继承凭据。
+        const closed = this.store.todayBars.get(symbol)?.find(b => b.minuteIndex === minuteIndex);
+        const proof = closed && this.evidence.get(closed);
+        if (closed && proof && (proof.late ?? proof.first).quoteAt === snap.timestampMs &&
+            closed.source === snap.source && closed.price === snap.price &&
+            closed.cumVolume === snap.volumeShares && closed.cumTurnover === snap.turnover) continue;
+      }
       const prevPending = this.pendingBars.get(symbol);
       const prior = prevPending && this.evidence.get(prevPending);
       const observation = { quoteAt: snap.timestampMs, receivedAt, price: snap.price,
